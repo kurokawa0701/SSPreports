@@ -124,7 +124,7 @@ function appendCloseReason(comment: string, m: MemberData): string {
 function appendSalesPeriod(comment: string, sp: SalesPeriodInfo | null, proposals: number): string {
   if (!sp || !sp.isPartial) return comment;
   const pace = monthlyProposalPace(proposals, sp.days);
-  const paceNote = proposals > 0 ? `・月換算${formatPace(pace)}社ペース` : '';
+  const paceNote = proposals > 0 ? `・月換算${formatPace(pace)}件ペース` : '';
   return `${comment}（営業期間：${sp.label}の${sp.days}日間${paceNote}）`;
 }
 
@@ -152,16 +152,17 @@ export function diagnoseMember(m: MemberData, context: DiagnosisContext): Diagno
   //    能力を断定するラベルではなく事実のみのラベルとし、水準はコメントで示す。
   if (m.offers > 0) {
     // 面談を経ずにオファーへ至ったケース（書類のみで決まった等）は転換率を出しても意味がないため文面を分ける
+    // 文体は、実際の利用者が書いたレポート（です・ます調、件数は「件」、事実→評価の順）に合わせている。
     const funnelNote =
       m.interviews > 0
-        ? `提案${m.proposals}社・面談${m.interviews}社・オファー${m.offers}社（オファー転換率${pct(offerRate)}）で営業活動は完了。`
-        : `提案${m.proposals}社・オファー${m.offers}社で営業活動は完了（面談の記録なし）。`;
+        ? `提案${m.proposals}件・面談${m.interviews}件・オファー${m.offers}件（オファー獲得率${pct(offerRate)}）で、オファーを獲得しました。`
+        : `提案${m.proposals}件でオファー${m.offers}件を獲得しました（面談の記録なし）。`;
     const stageNote =
       m.interviews === 0
         ? ''
         : teamRate > 0 && interviewRate < teamRate
-          ? `面談移行率は${pct(interviewRate)}（チーム平均${pct(teamRate)}）と平均を下回るものの、面談からは着実にオファーへ繋げている。書類段階の訴求を強化できれば、さらに母数を増やせる。`
-          : `面談移行率${pct(interviewRate)}（チーム平均${pct(teamRate)}）と書類段階から順調に進み、オファー獲得に至っている。`;
+          ? `面談移行率は${pct(interviewRate)}（チーム平均${pct(teamRate)}）と平均を下回るものの、面談からは着実にオファーにつなげています。スキルシートの訴求を強化できれば、さらに面談の機会を増やせると考えています。`
+          : `面談移行率も${pct(interviewRate)}（チーム平均${pct(teamRate)}）と、書類段階から順調に進みました。`;
     return finalize({
       tone: 'success',
       label: DIAGNOSIS_LABELS.offerWon,
@@ -178,8 +179,8 @@ export function diagnoseMember(m: MemberData, context: DiagnosisContext): Diagno
     const paceIsAdequate = pace >= MIN_SAMPLE_PROPOSALS;
     if (salesPeriod.isShort || paceIsAdequate) {
       const body = paceIsAdequate
-        ? `営業期間は${salesPeriod.days}日間（${salesPeriod.label}）で提案${m.proposals}社。月換算では${formatPace(pace)}社ペースにあたり、提案数の少なさは営業期間の短さによるもの。`
-        : `営業期間が${salesPeriod.days}日間（${salesPeriod.label}）と短く、提案${m.proposals}社。提案先の選定から提出までが一巡しておらず、提案数の多寡で評価できる状態にない。`;
+        ? `営業期間は${salesPeriod.days}日間（${salesPeriod.label}）で、提案は${m.proposals}件でした。月換算では${formatPace(pace)}件ペースにあたり、提案数が少ないのは営業期間が短いためです。`
+        : `営業期間が${salesPeriod.days}日間（${salesPeriod.label}）と短く、提案は${m.proposals}件でした。提案先の選定から提出までが一巡しておらず、提案数で評価できる段階ではありません。`;
       return finalize(
         {
           tone: 'neutral',
@@ -197,7 +198,7 @@ export function diagnoseMember(m: MemberData, context: DiagnosisContext): Diagno
       tone: 'neutral',
       label: DIAGNOSIS_LABELS.noOpportunity,
       comment: appendProposalReason(
-        '対象期間中、条件に合致する案件がなく提案に至らなかった。想定単価・稼働条件・対応領域の見直しにより、提案可能な案件を確保する余地がある。',
+        '対象期間中は、条件に合致する案件がなく、提案に至りませんでした。想定単価・稼働条件・対応領域を見直すことで、提案できる案件を確保できる可能性があります。',
         m
       ),
     });
@@ -208,7 +209,7 @@ export function diagnoseMember(m: MemberData, context: DiagnosisContext): Diagno
       tone: 'neutral',
       label: DIAGNOSIS_LABELS.limitedOpportunity,
       comment: appendProposalReason(
-        `対象期間中の提案は${m.proposals}社。条件に合致する案件が限定的で、傾向を評価できる母数に達していない。まずは提案先の範囲を広げることが先決。`,
+        `提案数が${m.proposals}件と少なく、接点がほとんど作れていません。条件に合致する案件が限られていたことが想定されます。`,
         m
       ),
     });
@@ -219,7 +220,7 @@ export function diagnoseMember(m: MemberData, context: DiagnosisContext): Diagno
     return finalize({
       tone: 'warning',
       label: DIAGNOSIS_LABELS.noInterview,
-      comment: `提案${m.proposals}社に対して面談0社。書類段階で止まっているため、スキルシートの訴求内容と提案先の案件レイヤーの双方を見直す必要がある。`,
+      comment: `提案${m.proposals}件・面談0件で、書類段階で見送りとなっています。要件の経験年数・技術範囲に届かないと見られた、提案時点で案件が充足していた、希望案件が幅広くスキルシートの訴求が分散している、といった可能性があります。`,
     });
   }
 
@@ -232,12 +233,12 @@ export function diagnoseMember(m: MemberData, context: DiagnosisContext): Diagno
   if (interviewRate < INTERVIEW_RATE_ABSOLUTE_FLOOR) {
     const relativeNote =
       relativeRatio >= RELATIVE_INTERVIEW_LOW_RATIO
-        ? `チーム平均${pct(teamRate)}は上回っているものの、絶対水準としては低く、書類段階に課題が残る。`
-        : `チーム平均${pct(teamRate)}も下回っており、書類段階での訴求が課題。`;
+        ? `チーム平均${pct(teamRate)}は上回っているものの、水準としては低く、書類段階に課題が残っています。`
+        : `チーム平均${pct(teamRate)}も下回っており、書類段階での訴求に課題があります。`;
     return finalize({
       tone: 'warning',
       label: DIAGNOSIS_LABELS.interviewRateLow,
-      comment: `提案${m.proposals}社に対して面談${m.interviews}社（面談移行率${pct(interviewRate)}）。${relativeNote}提案先の案件要件とスキルシートの訴求点を突き合わせて見直す。`,
+      comment: `提案${m.proposals}件に対して面談${m.interviews}件（面談移行率${pct(interviewRate)}）でした。${relativeNote}案件の要件とスキルシートの訴求が合っていない可能性があります。`,
     });
   }
 
@@ -245,7 +246,7 @@ export function diagnoseMember(m: MemberData, context: DiagnosisContext): Diagno
     return finalize({
       tone: 'warning',
       label: DIAGNOSIS_LABELS.interviewRateLow,
-      comment: `提案${m.proposals}社に対して面談${m.interviews}社（面談移行率${pct(interviewRate)}、チーム平均${pct(teamRate)}の${pct(relativeRatio)}水準）。提案先の案件要件とスキルシートの訴求点が噛み合っていない可能性が高い。`,
+      comment: `提案${m.proposals}件に対して面談${m.interviews}件（面談移行率${pct(interviewRate)}）で、チーム平均${pct(teamRate)}を大きく下回っています。案件の要件とスキルシートの訴求が合っていない可能性があります。`,
     });
   }
 
@@ -253,7 +254,7 @@ export function diagnoseMember(m: MemberData, context: DiagnosisContext): Diagno
     return finalize({
       tone: 'info',
       label: DIAGNOSIS_LABELS.interviewRateSlightlyLow,
-      comment: `提案${m.proposals}社に対して面談${m.interviews}社（面談移行率${pct(interviewRate)}、チーム平均${pct(teamRate)}）。致命的な水準ではないが、提案先を絞り込むことで面談移行率の底上げが期待できる。`,
+      comment: `提案${m.proposals}件に対して面談${m.interviews}件（面談移行率${pct(interviewRate)}、チーム平均${pct(teamRate)}）でした。大きな問題ではありませんが、提案先を絞り込むことで面談移行率を高められると考えています。`,
     });
   }
 
@@ -261,12 +262,12 @@ export function diagnoseMember(m: MemberData, context: DiagnosisContext): Diagno
   //    → 課題は面談〜選考の段階にあると判断できる
   const sampleNote =
     m.interviews < MIN_SAMPLE_INTERVIEWS
-      ? `ただし面談は${m.interviews}社と少なく、傾向としての断定は避け、次月の面談結果と併せて判断する。`
+      ? `ただし面談は${m.interviews}件と少ないため、次期の面談結果とあわせて判断します。`
       : '';
   return finalize({
     tone: 'info',
     label: DIAGNOSIS_LABELS.offerConversionIssue,
-    comment: `提案${m.proposals}社に対して面談${m.interviews}社（面談移行率${pct(interviewRate)}、チーム平均${pct(teamRate)}以上）と書類段階は通過できているが、オファーは0社。面談での訴求内容・想定質疑への準備・条件面の擦り合わせを重点的に対策する。${sampleNote}`,
+    comment: `提案${m.proposals}件に対して面談${m.interviews}件（面談移行率${pct(interviewRate)}、チーム平均${pct(teamRate)}以上）と、書類段階は通過できていますが、オファーには至っていません。面談での経歴の伝え方や、条件面のすり合わせに課題がある可能性があります。${sampleNote}`,
   });
 }
 
@@ -297,16 +298,25 @@ export function buildAutoHeadline(totals: OverallTotals): string {
   const interviewGood = interviewRate >= INTERVIEW_RATE_LOW_THRESHOLD;
   const offerGood = totalOffers > 0 && offerRate >= OFFER_RATE_GOOD_THRESHOLD;
 
+  // 実際の利用者が書いたサマリーに合わせ、「実績の事実 → 評価 → 次期の改善」の順に、です・ます調で書く。
+  const result =
+    totalOffers > 0
+      ? `${totalProposals}件の提案を行い、面談${totalInterviews}件・オファー${totalOffers}件を獲得しました。`
+      : `${totalProposals}件の提案を行いましたが、面談${totalInterviews}件・オファー${totalOffers}件という結果でした。`;
+
   if (interviewGood && offerGood) {
-    return `面談移行率 (${interviewPct}) ・オファー獲得率 (${offerPct}) ともに良好で、パイプラインは順調に進捗している。`;
+    return `${result}面談移行率（${interviewPct}）・オファー獲得率（${offerPct}）ともに良好な水準です。次期は、オファーに至った案件の特徴を整理し、他の要員の提案にも活かします。`;
   }
   if (interviewGood && !offerGood) {
-    return `強力なパイプライン形成により高い面談移行率 (${interviewPct}) を達成するも、オファー獲得率 (${offerPct}) に課題。要員ごとのピンポイントな戦略的介入が必要。`;
+    return `${result}面談移行率は${interviewPct}と高い水準ですが、オファー獲得率は${offerPct}にとどまり、面談からオファーにつなげる段階が課題と捉えています。次期は、要員ごとに面談での経歴の伝え方と条件面のすり合わせを見直します。`;
   }
   if (!interviewGood && offerGood) {
-    return `面談移行率 (${interviewPct}) は伸び悩んでいるものの、面談からのオファー獲得率 (${offerPct}) は良好。提案先を絞り込むことでさらなる改善が期待できる。`;
+    return `${result}面談移行率は${interviewPct}と伸び悩んでいますが、面談からのオファー獲得率は${offerPct}と良好です。次期は、経歴との合致度が高い案件に提案先を絞り、面談の機会を増やします。`;
   }
-  return `面談移行率 (${interviewPct}) ・オファー獲得率 (${offerPct}) ともに伸び悩んでおり、提案先の選定や訴求内容の見直しが必要。`;
+  if (totalInterviews === 0) {
+    return `${result}面談移行率・オファー獲得率ともに0%であり、重要な改善課題と捉えています。次期は、新着案件への即日提案と、要員ごとに訴求軸を絞った提案で改善します。`;
+  }
+  return `${result}面談移行率（${interviewPct}）・オファー獲得率（${offerPct}）ともに伸び悩んでおり、改善課題と捉えています。次期は、提案先の選定とスキルシートの訴求内容を見直します。`;
 }
 
 export function toneBadgeClasses(tone: DiagnosisToneLike): string {
@@ -356,29 +366,73 @@ export function evaluateAbove(
   return rate >= threshold ? { tone: 'success', label: goodLabel } : { tone: 'warning', label: badLabel };
 }
 
-/** 診断ラベルごとの推奨アクション文。要員別診断カードの隣に出す「今後の対策」リストに使う */
+/**
+ * 診断ラベルごとの、チーム全体の「今後の対策」1項目分の文。
+ * 実際の利用者が書いたレポートの【今後の改善策】に合わせ、「見出し：本文」の形で、
+ * 本文は「〜する。」と言い切る短い文にしている。1項目＝1行で保持するため改行は入れないこと。
+ */
 export const ACTION_RECOMMENDATIONS: Record<string, string> = {
   [DIAGNOSIS_LABELS.offerWon]:
-    '成功要因の横展開：オファーに至った提案先の特徴と、面談での訴求内容を整理し、他要員の提案活動へ展開する。',
+    '成功要因の横展開：オファーに至った案件の特徴と、面談で評価された点を整理し、他の要員の提案に活かす。',
   [DIAGNOSIS_LABELS.noInterview]:
-    'スキルシートと提案先の抜本的な見直し：提案は行えているが書類段階で止まっているため、スキルシートの訴求内容・対象業界・案件レイヤーを根本から再検討する。',
+    '訴求の最適化：要員ごとに訴求軸を絞り、希望案件のうち経歴との合致度が高いものから優先して提案する。スキルシートの冒頭に実績と資格を配置する。',
   [DIAGNOSIS_LABELS.interviewRateLow]:
-    '提案先の選定見直し：案件要件とスキルシートの訴求点を突き合わせ、対象業界・案件レイヤーを再設定する。',
+    '提案先の見直し：案件の要件とスキルシートの訴求を突き合わせ、合致度が高い案件に提案先を絞る。',
   [DIAGNOSIS_LABELS.interviewRateSlightlyLow]:
-    '提案先の絞り込み：要員のスキル・志向により合致する案件へ絞り込み、面談移行率の底上げを図る。',
+    '提案先の絞り込み：要員の経歴・志向により合う案件に絞り、面談移行率を高める。',
   [DIAGNOSIS_LABELS.offerConversionIssue]:
-    '面談対策の強化：書類は通過できているため、想定質疑の準備・経歴の伝え方・条件面の事前擦り合わせを行い、面談からの転換率を高める。',
+    '面談対策の強化：想定質問への準備、経歴の伝え方、条件面の事前すり合わせを行い、面談からオファーへの転換を高める。',
   [DIAGNOSIS_LABELS.limitedOpportunity]:
-    '提案可能な案件の拡大：条件に合致する案件が限定的なため、想定単価・稼働条件・対応領域・対象エリアの緩和余地を協議し、提案先の母数を増やす。',
+    '提案数の確保：想定単価・稼働条件・勤務地を本人と確認し、条件を広げられる範囲で提案できる案件を増やす。',
   [DIAGNOSIS_LABELS.noOpportunity]:
-    '提案可能な案件の確保：条件に合致する案件が確保できていないため、想定単価・稼働条件・対応領域の見直しを協議し、まず提案対象となる案件を確保する。',
+    '提案できる案件の確保：想定単価・稼働条件・対応領域を本人と確認し、まず提案先となる案件を確保する。',
   [DIAGNOSIS_LABELS.shortSalesPeriod]:
-    '営業期間を揃えた評価と着手の前倒し：案件延長等により対象期間中の営業日数が短いため、提案数の絶対値ではなく月換算ペースで評価する。次回は稼働終了予定日から逆算して営業開始日を前倒しし、通期での提案数を確保する。',
+    '営業開始の前倒し：営業期間が短い要員は提案数ではなく月換算のペースで評価し、次回は稼働終了予定日から逆算して営業を早めに始める。',
 };
 
-/** 診断ラベル1件分の推奨アクション文を返す（要員別詳細データの「今後の対策」列で使う） */
+/**
+ * 診断ラベルごとの、要員別の「今後の対策」。
+ * 実際の利用者は要員ごとに2〜3項目の番号付きリストで具体策を書いているため、それに合わせて複数項目で持つ。
+ */
+export const MEMBER_ACTION_RECOMMENDATIONS: Record<string, string[]> = {
+  [DIAGNOSIS_LABELS.offerWon]: ['オファーに至った案件の特徴と、面談で評価された点を整理し、他の要員の提案に活かす。'],
+  [DIAGNOSIS_LABELS.noInterview]: [
+    '訴求軸を1つに絞り、希望案件のうち経歴との合致度が高いものから優先して提案する。',
+    '直近の主要実績と資格をスキルシートの冒頭に置き、古い案件は圧縮する。',
+    '新着案件に即日提案し、案件の充足による見送りを減らす。',
+  ],
+  [DIAGNOSIS_LABELS.interviewRateLow]: [
+    '案件の要件とスキルシートの訴求を突き合わせ、合致度が高い案件に提案先を絞る。',
+    '強みとなる実績を、数字を添えてスキルシートの冒頭に置く。',
+  ],
+  [DIAGNOSIS_LABELS.interviewRateSlightlyLow]: ['経歴・志向により合う案件に提案先を絞り、面談移行率を高める。'],
+  [DIAGNOSIS_LABELS.offerConversionIssue]: [
+    '面談で聞かれやすい質問への回答と、経歴の伝え方を事前に準備する。',
+    '単価・稼働条件などの条件面を、面談前にすり合わせる。',
+  ],
+  [DIAGNOSIS_LABELS.limitedOpportunity]: [
+    '想定単価・稼働条件・勤務地を本人と確認し、条件を広げられる範囲で提案先を増やす。',
+    '提案数の確保を優先し、新着案件に即日提案する。',
+  ],
+  [DIAGNOSIS_LABELS.noOpportunity]: ['想定単価・稼働条件・対応領域を本人と確認し、提案できる案件を確保する。'],
+  [DIAGNOSIS_LABELS.shortSalesPeriod]: [
+    '営業期間が短いため、提案数ではなく月換算のペースで評価する。',
+    '次回は稼働終了予定日から逆算し、営業を早めに始める。',
+  ],
+};
+
+/** 診断ラベル1件分の、チーム全体の対策文を返す（全体の「今後の対策」・全体診断で使う） */
 export function getActionRecommendation(label: string): string {
   return ACTION_RECOMMENDATIONS[label] ?? `${label}：状況を確認し、必要な対策を検討する。`;
+}
+
+/**
+ * 要員別詳細データの「今後の対策」欄に出す自動生成テキスト。
+ * 複数項目は「1. 〜」形式で改行区切りにする（表示側は whitespace-pre-line で改行を反映する）。
+ */
+export function getMemberActionText(label: string): string {
+  const items = MEMBER_ACTION_RECOMMENDATIONS[label] ?? ['状況を確認し、必要な対策を検討する。'];
+  return items.length === 1 ? items[0] : items.map((s, i) => `${i + 1}. ${s}`).join('\n');
 }
 
 /** 実際に発生している診断ラベルの分だけ、重複なく対策リストを組み立てる */
@@ -435,7 +489,7 @@ export function buildOverallDiagnosisSummary(totals: OverallTotals, groups: Diag
   const offerRate = totalInterviews > 0 ? totalOffers / totalInterviews : 0;
   const memberCount = groups.reduce((sum, g) => sum + g.entries.length, 0);
 
-  const overview = `対象要員${memberCount}名（提案${totalProposals}社・面談${totalInterviews}社・オファー${totalOffers}社、面談移行率${pct(interviewRate)}・オファー獲得率${pct(offerRate)}）。`;
+  const overview = `対象要員${memberCount}名。提案${totalProposals}件、面談${totalInterviews}件・オファー${totalOffers}件、面談移行率${pct(interviewRate)}・オファー獲得率${pct(offerRate)}。`;
 
   const breakdown = groups
     .map((g) => `・${g.label}：${g.entries.length}名（${g.entries.map((e) => e.name).join('、')}）`)
@@ -444,5 +498,5 @@ export function buildOverallDiagnosisSummary(totals: OverallTotals, groups: Diag
   const actionPlan = buildActionPlan(groups);
   const actionText = actionPlan.map((a, i) => `${i + 1}. ${a}`).join('\n');
 
-  return [overview, `【診断内訳】\n${breakdown}`, `【今後の対策】\n${actionText}`].join('\n\n');
+  return [overview, `【診断内訳】\n${breakdown}`, `【今後の改善策】\n${actionText}`].join('\n\n');
 }

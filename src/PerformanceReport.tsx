@@ -1,5 +1,5 @@
 // PerformanceReport.tsx
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 // レポート作成元（自社）のロゴ。顧客企業によらず、どのレポートでも同じロゴを表示する。
 import providerLogoUrl from './assets/neighbor-engineers-logo.png';
 import type { ChangeEvent, DragEvent } from 'react';
@@ -19,7 +19,7 @@ import {
   buildOverallDiagnosisSummary,
   diagnoseMember,
   evaluateAbove,
-  getActionRecommendation,
+  getMemberActionText,
   groupDiagnoses,
   toneBadgeClasses,
   toneCardClasses,
@@ -29,6 +29,7 @@ import type { CsvImportResult } from './csv';
 import type { PreparedImport } from './fileImport';
 import { ACCEPTED_FILE_EXTENSIONS, ACCEPTED_FILE_MIME_TYPES, prepareImport, readMembers } from './fileImport';
 import { sampleReportData } from './sampleData';
+import { clearDraft, formatSavedAt, saveDraft } from './draftStorage';
 
 // プロップスの定義
 interface PerformanceReportProps {
@@ -93,6 +94,15 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
   const [sectionPerPage, setSectionPerPage] = useState(true);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const copyResetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // 一時保存：編集のたびにブラウザへ保存し、画面が落ちても「続きから再開」できるようにする。
+  // undefined = まだ保存していない、null = 保存に失敗した（容量超過・保存禁止の設定など）。
+  const [lastSavedAt, setLastSavedAt] = useState<string | null | undefined>(undefined);
+  useEffect(() => {
+    // サンプルデータを開いただけの状態は保存しない（実データの一時保存をサンプルで上書きしないため）
+    if (data === sampleReportData) return;
+    setLastSavedAt(saveDraft(data, isEditing));
+  }, [data, isEditing]);
 
   // レポート期間の自由入力から開始日・終了日を推定する。
   // 要員の営業開始日／終了日と突き合わせて「通期で営業できたのか」を判定するために使う。
@@ -358,6 +368,8 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
     if (!window.confirm('編集内容を破棄してサンプルデータに戻しますか？')) return;
     setData(sampleReportData);
     setImportErrors([]);
+    clearDraft();
+    setLastSavedAt(undefined);
   };
 
   const handleCopyDiagnosis = async () => {
@@ -435,6 +447,14 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
             </div>
           </div>
           <div className="flex items-center gap-2 print:hidden">
+            {lastSavedAt !== undefined && (
+              <span
+                className={`text-xs ${lastSavedAt ? 'text-slate-400' : 'text-red-600 font-semibold'}`}
+                title="編集内容はこのブラウザに自動で一時保存されます"
+              >
+                {lastSavedAt ? `一時保存済み ${formatSavedAt(lastSavedAt)}` : '一時保存できませんでした'}
+              </span>
+            )}
             {onBackToUpload && (
               <button
                 type="button"
@@ -869,231 +889,254 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
         ) : (
           <>
           <div className="overflow-x-auto rounded-xl border border-slate-100 shadow-inner print:hidden">
-            <table className="member-detail-table w-full text-sm">
-              <thead className="bg-slate-50 text-slate-600 font-medium">
-                <tr>
-                  <th className="p-4 text-left">要員ID</th>
-                  <th className="p-4 text-left">氏名</th>
-                  <th className="p-4 text-left">営業期間</th>
-                  <th className="p-4 text-right">提案単価</th>
-                  <th className="p-4 text-right">オファー単価</th>
-                  <th className="p-4 text-right">支援費</th>
-                  <th className="p-4 text-center">提案社数</th>
-                  <th className="p-4 text-center">面談移行率</th>
-                  <th className="p-4 text-center">面談社数</th>
-                  <th className="p-4 text-center">オファー社数</th>
-                  <th className="p-4 text-left print:hidden">営業終了理由</th>
-                  <th className="p-4 text-left print:hidden">提案が伸びない要因</th>
-                  <th className="p-4 text-right">実質粗利（{selectedReturnRate * 100}%還元・支援費控除後）</th>
-                  <th className="p-4 text-left">診断結果</th>
-                  <th className="p-4 text-left">今後の対策</th>
-                  {isEditing && <th className="p-4 text-center print:hidden">操作</th>}
+            {/* 画面表示用。数値は1行目にまとめ、文章（診断コメント・対策・理由）は
+                各要員の2行目に全幅で表示する。列を詰め込むと文章列が1〜2文字幅に潰れて読めなくなるため。 */}
+            <table className="member-detail-table w-full min-w-[960px] text-sm">
+              <thead className="bg-slate-50 text-xs text-slate-500 font-semibold">
+                <tr className="whitespace-nowrap">
+                  <th className="px-4 py-3 text-left w-10">#</th>
+                  <th className="px-4 py-3 text-left">氏名・営業期間</th>
+                  <th className="px-4 py-3 text-right">提案単価</th>
+                  <th className="px-4 py-3 text-right">オファー単価</th>
+                  <th className="px-4 py-3 text-right">支援費</th>
+                  <th className="px-4 py-3 text-center">提案</th>
+                  <th className="px-4 py-3 text-center">面談（移行率）</th>
+                  <th className="px-4 py-3 text-center">オファー</th>
+                  <th className="px-4 py-3 text-right">
+                    実質粗利
+                    <span className="block text-[10px] font-normal text-slate-400">
+                      {selectedReturnRate * 100}%還元・支援費控除後
+                    </span>
+                  </th>
+                  <th className="px-4 py-3 text-left">診断</th>
+                  {isEditing && <th className="px-4 py-3 text-center">操作</th>}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
-                {calculatedData.memberCalculations.map((m, idx) => (
-                  <tr key={m.id} className={`print:break-inside-avoid ${idx % 2 === 0 ? '' : 'bg-slate-50/20'}`}>
-                    <td className="p-4 font-mono text-xs text-slate-400">{idx + 1}</td>
-                    <td className="p-4 font-semibold">
-                      {isEditing ? (
-                        <input
-                          className="w-28 rounded border border-slate-200 px-2 py-1"
-                          value={m.name}
-                          onChange={(e) => updateMember(m.id, { name: e.target.value })}
-                        />
-                      ) : (
-                        m.name
-                      )}
-                    </td>
-                    {/* 営業期間。案件延長などで途中終了した要員は提案数が必ず少なくなるため、
-                        提案数の妥当性を読み手が判断できるよう日数を明示する。 */}
-                    <td className="p-4 text-left text-xs text-slate-500">
-                      {isEditing ? (
-                        <div className="flex flex-col gap-1">
+              {calculatedData.memberCalculations.map((m, idx) => {
+                const actionText = m.actionNote?.trim() ? m.actionNote : getMemberActionText(m.diagnosis.label);
+                const hasReasons = Boolean(m.closeReason?.trim() || m.proposalReason?.trim());
+                return (
+                  <tbody key={m.id} className="border-t border-slate-200 first:border-t-0">
+                    <tr className="align-top">
+                      <td className="px-4 pt-4 pb-2 font-mono text-xs text-slate-400">{idx + 1}</td>
+                      <td className="px-4 pt-4 pb-2">
+                        {isEditing ? (
+                          <div className="flex flex-col gap-1">
+                            <input
+                              className="w-32 rounded border border-slate-200 px-2 py-1 font-semibold"
+                              value={m.name}
+                              onChange={(e) => updateMember(m.id, { name: e.target.value })}
+                            />
+                            <input
+                              type="date"
+                              aria-label="営業開始日"
+                              className="w-36 rounded border border-slate-200 px-2 py-1 text-xs"
+                              value={m.salesStartDate ?? ''}
+                              onChange={(e) => updateMember(m.id, { salesStartDate: e.target.value || undefined })}
+                            />
+                            <input
+                              type="date"
+                              aria-label="営業終了日（空欄なら期間末まで継続）"
+                              className="w-36 rounded border border-slate-200 px-2 py-1 text-xs"
+                              value={m.salesEndDate ?? ''}
+                              onChange={(e) => updateMember(m.id, { salesEndDate: e.target.value || undefined })}
+                            />
+                          </div>
+                        ) : (
+                          <>
+                            <span className="block font-bold text-slate-800 whitespace-nowrap">{m.name}</span>
+                            {/* 途中終了した要員は提案数が少なくなるため、営業日数を明示する */}
+                            <span className="block mt-0.5 text-xs text-slate-400 whitespace-nowrap tabular-nums">
+                              {m.salesPeriod ? `${m.salesPeriod.label}（${m.salesPeriod.days}日間）` : '営業期間 未入力'}
+                            </span>
+                          </>
+                        )}
+                      </td>
+                      <td className="px-4 pt-4 pb-2 text-right text-slate-500 whitespace-nowrap tabular-nums">
+                        {isEditing ? (
                           <input
-                            type="date"
-                            aria-label="営業開始日"
-                            className="w-36 rounded border border-slate-200 px-2 py-1"
-                            value={m.salesStartDate ?? ''}
+                            type="number"
+                            className="w-28 rounded border border-slate-200 px-2 py-1 text-right"
+                            placeholder="任意"
+                            value={m.proposalUnitPrice ?? ''}
                             onChange={(e) =>
-                              updateMember(m.id, { salesStartDate: e.target.value || undefined })
+                              updateMember(m.id, {
+                                proposalUnitPrice: e.target.value === '' ? undefined : Number(e.target.value),
+                              })
                             }
                           />
-                          <input
-                            type="date"
-                            aria-label="営業終了日（空欄なら期間末まで継続）"
-                            className="w-36 rounded border border-slate-200 px-2 py-1"
-                            value={m.salesEndDate ?? ''}
-                            onChange={(e) => updateMember(m.id, { salesEndDate: e.target.value || undefined })}
-                          />
-                        </div>
-                      ) : m.salesPeriod ? (
-                        <>
-                          <span className="whitespace-nowrap">{m.salesPeriod.label}</span>
-                          <span className="block text-slate-400 tabular-nums">{m.salesPeriod.days}日間</span>
-                        </>
-                      ) : (
-                        '－'
-                      )}
-                    </td>
-                    <td className="p-4 text-right text-slate-500">
-                      {isEditing ? (
-                        <input
-                          type="number"
-                          className="w-28 rounded border border-slate-200 px-2 py-1 text-right"
-                          placeholder="任意"
-                          value={m.proposalUnitPrice ?? ''}
-                          onChange={(e) =>
-                            updateMember(m.id, {
-                              proposalUnitPrice: e.target.value === '' ? undefined : Number(e.target.value),
-                            })
-                          }
-                        />
-                      ) : m.proposalUnitPrice !== undefined ? (
-                        formatCurrency(m.proposalUnitPrice)
-                      ) : (
-                        '－'
-                      )}
-                    </td>
-                    <td className="p-4 text-right font-bold">
-                      {isEditing ? (
-                        <input
-                          type="number"
-                          className="w-28 rounded border border-slate-200 px-2 py-1 text-right"
-                          value={m.unitPrice}
-                          onChange={(e) => updateMember(m.id, { unitPrice: Number(e.target.value) })}
-                        />
-                      ) : m.offers > 0 ? (
-                        formatCurrency(m.unitPrice)
-                      ) : (
-                        <span className="font-normal text-slate-400">－</span>
-                      )}
-                    </td>
-                    <td className="p-4 text-right">
-                      {isEditing ? (
-                        <input
-                          type="number"
-                          className="w-24 rounded border border-slate-200 px-2 py-1 text-right"
-                          value={m.supportFee}
-                          onChange={(e) => updateMember(m.id, { supportFee: Number(e.target.value) })}
-                        />
-                      ) : (
-                        formatCurrency(m.supportFee)
-                      )}
-                    </td>
-                    <td className="p-4 text-center">
-                      {isEditing ? (
-                        <input
-                          type="number"
-                          className="w-16 rounded border border-slate-200 px-2 py-1 text-center"
-                          value={m.proposals}
-                          onChange={(e) => updateMember(m.id, { proposals: Number(e.target.value) })}
-                        />
-                      ) : (
-                        m.proposals
-                      )}
-                    </td>
-                    <td className="p-4 text-center font-semibold text-slate-600">
-                      {calculateRate(m.interviews, m.proposals)}
-                    </td>
-                    <td className="p-4 text-center">
-                      {isEditing ? (
-                        <input
-                          type="number"
-                          className="w-16 rounded border border-slate-200 px-2 py-1 text-center"
-                          value={m.interviews}
-                          onChange={(e) => updateMember(m.id, { interviews: Number(e.target.value) })}
-                        />
-                      ) : (
-                        m.interviews
-                      )}
-                    </td>
-                    <td className="p-4 text-center">
-                      {isEditing ? (
-                        <input
-                          type="number"
-                          className="w-16 rounded border border-slate-200 px-2 py-1 text-center"
-                          value={m.offers}
-                          onChange={(e) => updateMember(m.id, { offers: Number(e.target.value) })}
-                        />
-                      ) : (
-                        m.offers
-                      )}
-                    </td>
-                    <td className="p-4 text-left print:hidden">
-                      {isEditing ? (
-                        <input
-                          className="w-32 rounded border border-slate-200 px-2 py-1"
-                          placeholder="任意（例：条件不一致）"
-                          value={m.closeReason ?? ''}
-                          onChange={(e) => updateMember(m.id, { closeReason: e.target.value })}
-                        />
-                      ) : (
-                        (m.closeReason || '－')
-                      )}
-                    </td>
-                    <td className="p-4 text-left print:hidden">
-                      {isEditing ? (
-                        <input
-                          className="w-40 rounded border border-slate-200 px-2 py-1"
-                          placeholder="任意（例：想定単価に合う案件が少ない）"
-                          value={m.proposalReason ?? ''}
-                          onChange={(e) => updateMember(m.id, { proposalReason: e.target.value })}
-                        />
-                      ) : (
-                        (m.proposalReason || '－')
-                      )}
-                    </td>
-                    <td
-                      className={`p-4 text-right font-bold tabular-nums ${
-                        m.grossProfit < 0 ? 'text-slate-400' : 'text-indigo-700'
-                      }`}
-                    >
-                      {formatCurrency(m.grossProfit)}
-                    </td>
-                    <td className="p-4 text-left align-top">
-                      <span className={`inline-block px-3 py-1 rounded-full text-xs font-medium ${toneBadgeClasses(m.diagnosis.tone)}`}>
-                        {m.diagnosis.label}
-                      </span>
-                      {isEditing ? (
-                        <textarea
-                          className="mt-1.5 w-56 rounded border border-slate-200 px-2 py-1 text-xs leading-relaxed"
-                          rows={3}
-                          value={m.diagnosisNote?.trim() ? m.diagnosisNote : m.autoDiagnosisComment}
-                          onChange={(e) => updateMember(m.id, { diagnosisNote: e.target.value })}
-                        />
-                      ) : (
-                        <p className="mt-1.5 text-xs leading-relaxed text-slate-500 max-w-xs print:max-w-[160px]">{m.diagnosis.comment}</p>
-                      )}
-                    </td>
-                    <td className="p-4 text-left align-top">
-                      {isEditing ? (
-                        <textarea
-                          className="w-56 rounded border border-slate-200 px-2 py-1 text-xs leading-relaxed"
-                          rows={3}
-                          value={m.actionNote?.trim() ? m.actionNote : getActionRecommendation(m.diagnosis.label)}
-                          onChange={(e) => updateMember(m.id, { actionNote: e.target.value })}
-                        />
-                      ) : (
-                        <p className="text-xs leading-relaxed text-slate-600 max-w-xs print:max-w-[160px]">
-                          {m.actionNote?.trim() ? m.actionNote : getActionRecommendation(m.diagnosis.label)}
-                        </p>
-                      )}
-                    </td>
-                    {isEditing && (
-                      <td className="p-4 text-center print:hidden">
-                        <button
-                          type="button"
-                          onClick={() => removeMember(m.id)}
-                          className="text-red-500 hover:text-red-700 text-xs font-semibold"
-                        >
-                          削除
-                        </button>
+                        ) : m.proposalUnitPrice !== undefined ? (
+                          formatCurrency(m.proposalUnitPrice)
+                        ) : (
+                          '－'
+                        )}
                       </td>
-                    )}
-                  </tr>
-                ))}
-              </tbody>
+                      <td className="px-4 pt-4 pb-2 text-right font-bold whitespace-nowrap tabular-nums">
+                        {isEditing ? (
+                          <input
+                            type="number"
+                            className="w-28 rounded border border-slate-200 px-2 py-1 text-right"
+                            value={m.unitPrice}
+                            onChange={(e) => updateMember(m.id, { unitPrice: Number(e.target.value) })}
+                          />
+                        ) : m.offers > 0 ? (
+                          formatCurrency(m.unitPrice)
+                        ) : (
+                          <span className="font-normal text-slate-400">－</span>
+                        )}
+                      </td>
+                      <td className="px-4 pt-4 pb-2 text-right whitespace-nowrap tabular-nums">
+                        {isEditing ? (
+                          <input
+                            type="number"
+                            className="w-24 rounded border border-slate-200 px-2 py-1 text-right"
+                            value={m.supportFee}
+                            onChange={(e) => updateMember(m.id, { supportFee: Number(e.target.value) })}
+                          />
+                        ) : (
+                          formatCurrency(m.supportFee)
+                        )}
+                      </td>
+                      <td className="px-4 pt-4 pb-2 text-center tabular-nums">
+                        {isEditing ? (
+                          <input
+                            type="number"
+                            className="w-16 rounded border border-slate-200 px-2 py-1 text-center"
+                            value={m.proposals}
+                            onChange={(e) => updateMember(m.id, { proposals: Number(e.target.value) })}
+                          />
+                        ) : (
+                          m.proposals
+                        )}
+                      </td>
+                      <td className="px-4 pt-4 pb-2 text-center whitespace-nowrap tabular-nums">
+                        {isEditing ? (
+                          <input
+                            type="number"
+                            className="w-16 rounded border border-slate-200 px-2 py-1 text-center"
+                            value={m.interviews}
+                            onChange={(e) => updateMember(m.id, { interviews: Number(e.target.value) })}
+                          />
+                        ) : (
+                          <>
+                            {m.interviews}
+                            <span className="ml-1 text-xs text-slate-400">（{calculateRate(m.interviews, m.proposals)}）</span>
+                          </>
+                        )}
+                      </td>
+                      <td className="px-4 pt-4 pb-2 text-center tabular-nums">
+                        {isEditing ? (
+                          <input
+                            type="number"
+                            className="w-16 rounded border border-slate-200 px-2 py-1 text-center"
+                            value={m.offers}
+                            onChange={(e) => updateMember(m.id, { offers: Number(e.target.value) })}
+                          />
+                        ) : (
+                          m.offers
+                        )}
+                      </td>
+                      <td
+                        className={`px-4 pt-4 pb-2 text-right font-bold whitespace-nowrap tabular-nums ${
+                          m.grossProfit < 0 ? 'text-slate-400' : 'text-indigo-700'
+                        }`}
+                      >
+                        {formatCurrency(m.grossProfit)}
+                      </td>
+                      <td className="px-4 pt-4 pb-2">
+                        <span
+                          className={`inline-block whitespace-nowrap px-3 py-1 rounded-full text-xs font-semibold ${toneBadgeClasses(m.diagnosis.tone)}`}
+                        >
+                          {m.diagnosis.label}
+                        </span>
+                      </td>
+                      {isEditing && (
+                        <td className="px-4 pt-4 pb-2 text-center">
+                          <button
+                            type="button"
+                            onClick={() => removeMember(m.id)}
+                            className="text-red-500 hover:text-red-700 text-xs font-semibold"
+                          >
+                            削除
+                          </button>
+                        </td>
+                      )}
+                    </tr>
+                    <tr>
+                      <td />
+                      <td colSpan={isEditing ? 10 : 9} className="px-4 pt-1 pb-5">
+                        <div className="grid gap-3 md:grid-cols-2">
+                          <div className="rounded-lg bg-slate-50 px-4 py-3">
+                            <p className="text-[11px] font-bold text-slate-400 mb-1">診断コメント</p>
+                            {isEditing ? (
+                              <textarea
+                                className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-xs leading-relaxed"
+                                rows={3}
+                                value={m.diagnosisNote?.trim() ? m.diagnosisNote : m.autoDiagnosisComment}
+                                onChange={(e) => updateMember(m.id, { diagnosisNote: e.target.value })}
+                              />
+                            ) : (
+                              <p className="text-xs leading-relaxed text-slate-600">{m.diagnosis.comment}</p>
+                            )}
+                          </div>
+                          <div className="rounded-lg bg-indigo-50/60 px-4 py-3">
+                            <p className="text-[11px] font-bold text-indigo-400 mb-1">今後の対策</p>
+                            {isEditing ? (
+                              <textarea
+                                className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-xs leading-relaxed"
+                                rows={3}
+                                value={actionText}
+                                onChange={(e) => updateMember(m.id, { actionNote: e.target.value })}
+                              />
+                            ) : (
+                              <p className="text-xs leading-relaxed text-slate-700 whitespace-pre-line">{actionText}</p>
+                            )}
+                          </div>
+                        </div>
+                        {isEditing ? (
+                          <div className="mt-3 grid gap-3 md:grid-cols-2 text-xs">
+                            <label className="flex flex-col gap-1 text-slate-500">
+                              営業終了理由
+                              <input
+                                className="rounded border border-slate-200 px-2 py-1 text-slate-800"
+                                placeholder="任意（例：条件不一致）"
+                                value={m.closeReason ?? ''}
+                                onChange={(e) => updateMember(m.id, { closeReason: e.target.value })}
+                              />
+                            </label>
+                            <label className="flex flex-col gap-1 text-slate-500">
+                              提案が伸びない要因
+                              <input
+                                className="rounded border border-slate-200 px-2 py-1 text-slate-800"
+                                placeholder="任意（例：想定単価に合う案件が少ない）"
+                                value={m.proposalReason ?? ''}
+                                onChange={(e) => updateMember(m.id, { proposalReason: e.target.value })}
+                              />
+                            </label>
+                          </div>
+                        ) : (
+                          hasReasons && (
+                            <dl className="mt-2 flex flex-wrap gap-x-6 gap-y-1 text-xs text-slate-500">
+                              {m.closeReason?.trim() && (
+                                <div className="flex gap-2">
+                                  <dt className="font-semibold text-slate-400">営業終了理由</dt>
+                                  <dd>{m.closeReason}</dd>
+                                </div>
+                              )}
+                              {m.proposalReason?.trim() && (
+                                <div className="flex gap-2">
+                                  <dt className="font-semibold text-slate-400">提案が伸びない要因</dt>
+                                  <dd>{m.proposalReason}</dd>
+                                </div>
+                              )}
+                            </dl>
+                          )
+                        )}
+                      </td>
+                    </tr>
+                  </tbody>
+                );
+              })}
             </table>
             {isEditing && (
               <div className="p-3 bg-slate-50 border-t border-slate-100">
@@ -1209,8 +1252,8 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
                   </div>
                   <div>
                     <p className="text-[10px] font-bold text-slate-500 mb-1">今後の対策</p>
-                    <p className="text-[11px] leading-relaxed text-slate-600">
-                      {m.actionNote?.trim() ? m.actionNote : getActionRecommendation(m.diagnosis.label)}
+                    <p className="text-[11px] leading-relaxed text-slate-600 whitespace-pre-line">
+                      {m.actionNote?.trim() ? m.actionNote : getMemberActionText(m.diagnosis.label)}
                     </p>
                   </div>
                 </div>

@@ -10,9 +10,15 @@ import type { ReportSummaryData } from './types';
 import type { PreparedImport } from './fileImport';
 import { ACCEPTED_FILE_EXTENSIONS, ACCEPTED_FILE_MIME_TYPES, prepareImport, readMembers } from './fileImport';
 import { sampleReportData } from './sampleData';
+import type { ReportDraft } from './draftStorage';
+import { formatSavedAt } from './draftStorage';
 
 interface UploadScreenProps {
   onLoad: (data: ReportSummaryData, startInEditMode: boolean) => void;
+  /** 前回の作業の一時保存。あれば「続きから再開」を表示する */
+  draft?: ReportDraft | null;
+  onResumeDraft?: () => void;
+  onDiscardDraft?: () => void;
 }
 
 function buildReportFromImport(result: CsvImportResult): ReportSummaryData {
@@ -24,7 +30,7 @@ function buildReportFromImport(result: CsvImportResult): ReportSummaryData {
   };
 }
 
-const UploadScreen: React.FC<UploadScreenProps> = ({ onLoad }) => {
+const UploadScreen: React.FC<UploadScreenProps> = ({ onLoad, draft, onResumeDraft, onDiscardDraft }) => {
   const [isDragOver, setIsDragOver] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
   const [pendingSheets, setPendingSheets] = useState<
@@ -103,6 +109,39 @@ const UploadScreen: React.FC<UploadScreenProps> = ({ onLoad }) => {
           <h1 className="mt-4 text-2xl font-extrabold tracking-tight text-slate-900">SSP（SES）レポート</h1>
           <p className="mt-1 text-sm text-slate-500">要員データのCSVを読み込んでレポートを作成します</p>
         </div>
+
+        {draft && !pendingSheets && (
+          <div className="text-left rounded-xl border border-indigo-200 bg-indigo-50 p-4 space-y-3">
+            <div>
+              <p className="text-sm font-bold text-indigo-900">前回の作業が一時保存されています</p>
+              <p className="mt-1 text-xs text-indigo-800">
+                {(draft.data.clientName ?? '').trim() || '顧客名未設定'}
+                {(draft.data.period ?? '').trim() && `・${(draft.data.period ?? '').trim()}`}
+                ・要員{draft.data.members.length}名
+                {formatSavedAt(draft.savedAt) && `（${formatSavedAt(draft.savedAt)} 保存）`}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={onResumeDraft}
+                className="px-4 py-2 text-sm font-semibold rounded-lg bg-indigo-600 text-white hover:bg-indigo-500 transition-colors"
+              >
+                続きから再開
+              </button>
+              <button
+                type="button"
+                onClick={onDiscardDraft}
+                className="px-3 py-2 text-sm font-semibold rounded-lg border border-indigo-200 bg-white text-slate-500 hover:bg-slate-50 transition-colors"
+              >
+                破棄する
+              </button>
+            </div>
+            <p className="text-[11px] text-indigo-700/80">
+              新しいファイルを読み込んで編集を始めると、この一時保存は上書きされます。
+            </p>
+          </div>
+        )}
 
         {pendingSheets ? (
           <div className="text-left space-y-3">
