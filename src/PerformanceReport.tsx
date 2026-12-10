@@ -29,7 +29,8 @@ import type { CsvImportResult } from './csv';
 import type { PreparedImport } from './fileImport';
 import { ACCEPTED_FILE_EXTENSIONS, ACCEPTED_FILE_MIME_TYPES, prepareImport, readMembers } from './fileImport';
 import { sampleReportData } from './sampleData';
-import { clearDraft, formatSavedAt, saveDraft } from './draftStorage';
+import { formatSavedAt } from './draftStorage';
+import type { SaveStatus } from './useReportAutosave';
 
 // プロップスの定義
 interface PerformanceReportProps {
@@ -37,8 +38,14 @@ interface PerformanceReportProps {
   // アップロード画面から遷移した直後は、顧客名などの未入力項目を埋めてもらうため
   // 編集モードで開始する
   startInEditMode?: boolean;
-  // 指定するとヘッダーに「別のデータを読み込む」ボタンが表示され、アップロード画面に戻れる
+  // 指定するとヘッダーに「レポート一覧に戻る」ボタンが表示され、初期画面に戻れる
   onBackToUpload?: () => void;
+  // 内容が変わるたびに呼ばれる（自動保存用）。サンプルデータを開いただけの状態では呼ばれない
+  onDataChange?: (data: ReportSummaryData, isEditing: boolean) => void;
+  // 「サンプルデータに戻す」を押したときに呼ばれる（開いていたレポートを上書きしないよう紐づけを外す）
+  onResetToSample?: () => void;
+  // 自動保存の状態（ヘッダーに表示する）
+  saveStatus?: SaveStatus;
 }
 
 const RETURN_RATE_OPTIONS: ReturnRateOption[] = [
@@ -80,6 +87,9 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
   data: initialData,
   startInEditMode = false,
   onBackToUpload,
+  onDataChange,
+  onResetToSample,
+  saveStatus,
 }) => {
   const [data, setData] = useState<ReportSummaryData>(() => initialData ?? sampleReportData);
   const [isEditing, setIsEditing] = useState(startInEditMode);
@@ -95,13 +105,17 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const copyResetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // 一時保存：編集のたびにブラウザへ保存し、画面が落ちても「続きから再開」できるようにする。
-  // undefined = まだ保存していない、null = 保存に失敗した（容量超過・保存禁止の設定など）。
-  const [lastSavedAt, setLastSavedAt] = useState<string | null | undefined>(undefined);
+  // 自動保存：内容が変わるたびに親（App）へ知らせ、保存サーバーとブラウザの控えに保存してもらう。
+  // 開いた直後（まだ何も変えていない状態）と、サンプルデータを開いただけの状態は保存しない。
+  // （開いた時点のデータと同じオブジェクトのままなら未変更とみなす。StrictMode で effect が2回走っても誤保存しない）
+  const openedDataRef = useRef(data);
+  const onDataChangeRef = useRef(onDataChange);
   useEffect(() => {
-    // サンプルデータを開いただけの状態は保存しない（実データの一時保存をサンプルで上書きしないため）
-    if (data === sampleReportData) return;
-    setLastSavedAt(saveDraft(data, isEditing));
+    onDataChangeRef.current = onDataChange;
+  }, [onDataChange]);
+  useEffect(() => {
+    if (data === openedDataRef.current || data === sampleReportData) return;
+    onDataChangeRef.current?.(data, isEditing);
   }, [data, isEditing]);
 
   // レポート期間の自由入力から開始日・終了日を推定する。
@@ -368,8 +382,7 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
     if (!window.confirm('編集内容を破棄してサンプルデータに戻しますか？')) return;
     setData(sampleReportData);
     setImportErrors([]);
-    clearDraft();
-    setLastSavedAt(undefined);
+    onResetToSample?.();
   };
 
   const handleCopyDiagnosis = async () => {
@@ -447,12 +460,19 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
             </div>
           </div>
           <div className="flex items-center gap-2 print:hidden">
-            {lastSavedAt !== undefined && (
+            {saveStatus && saveStatus.state !== 'idle' && (
               <span
-                className={`text-xs ${lastSavedAt ? 'text-slate-400' : 'text-red-600 font-semibold'}`}
-                title="編集内容はこのブラウザに自動で一時保存されます"
+                className={`max-w-xs text-xs ${
+                  saveStatus.state === 'error' || saveStatus.state === 'conflict'
+                    ? 'text-red-600 font-semibold'
+                    : 'text-slate-400'
+                }`}
+                title="編集内容は自動で保存されます"
               >
-                {lastSavedAt ? `一時保存済み ${formatSavedAt(lastSavedAt)}` : '一時保存できませんでした'}
+                {saveStatus.state === 'saving' && '保存中…'}
+                {saveStatus.state === 'saved' && `保存済み ${formatSavedAt(saveStatus.at)}`}
+                {saveStatus.state === 'error' && `保存できませんでした（このブラウザには控えがあります）：${saveStatus.message}`}
+                {saveStatus.state === 'conflict' && saveStatus.message}
               </span>
             )}
             {onBackToUpload && (
@@ -461,7 +481,7 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
                 onClick={onBackToUpload}
                 className="px-3 py-1.5 text-sm font-semibold rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 transition-colors"
               >
-                別のデータを読み込む
+                レポート一覧に戻る
               </button>
             )}
             <button
