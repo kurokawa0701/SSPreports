@@ -124,13 +124,13 @@ function DocSection({
   children: ReactNode;
 }) {
   return (
-    <section className={`mt-14 print:mt-8 ${className}`}>
+    <section className={`mt-14 print:mt-6 ${className}`}>
       <div className="doc-heading">
         <span className="doc-no">{no}</span>
         <h2>{title}</h2>
         {action && <div className="ml-auto print:hidden">{action}</div>}
       </div>
-      <div className="mt-6 print:mt-4">{children}</div>
+      <div className="mt-6 print:mt-3">{children}</div>
     </section>
   );
 }
@@ -412,7 +412,7 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
       <div className="px-5 py-10 print:p-0">
         <article className="mx-auto max-w-[1080px] rounded-xl border border-line bg-white px-6 py-10 md:px-10 xl:px-14 xl:py-14 shadow-[0_1px_2px_rgba(14,27,44,0.04),0_12px_32px_-16px_rgba(14,27,44,0.18)] print:max-w-none print:rounded-none print:border-0 print:p-0 print:shadow-none">
           {/* ---- 表紙（印刷時のみ） ---- */}
-          <div className="relative hidden print:flex print:min-h-[268mm] print:break-after-page print:flex-col">
+          <div className="print-cover relative hidden print:flex print:min-h-[268mm] print:break-after-page print:flex-col">
             <div className="absolute inset-y-0 left-0 w-2 bg-brand-500" />
             <div className="flex flex-1 flex-col pl-12">
               <img src={providerLogoUrl} alt="Neighbor Engineers" className="mt-4 h-20 w-auto self-start" />
@@ -431,7 +431,7 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
           </div>
 
           {/* ---- 書類の見出し ---- */}
-          <header className="flex items-start justify-between gap-10 border-b border-line pb-10 print:pb-6">
+          <header className="flex items-start justify-between gap-10 border-b border-line pb-10 print:pb-4">
             <div className="min-w-0 flex-1">
               <p className="text-[11px] font-bold tracking-[0.25em] text-brand-700">SSP（SES）ACTIVITY REPORT</p>
               {isEditing ? (
@@ -443,9 +443,9 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
                   onChange={(e) => updateHeaderField({ clientName: e.target.value })}
                 />
               ) : (
-                <h1 className="mt-3 text-[30px] font-bold leading-tight print:text-2xl">{formatClientName(data.clientName)}</h1>
+                <h1 className="mt-3 text-[30px] font-bold leading-tight print:mt-1 print:text-2xl">{formatClientName(data.clientName)}</h1>
               )}
-              <dl className="mt-5 flex flex-wrap gap-x-10 gap-y-3 text-sm">
+              <dl className="mt-5 flex flex-wrap gap-x-10 gap-y-3 text-sm print:mt-3">
                 <div>
                   <dt className="label">対象期間</dt>
                   <dd className="mt-1 font-semibold">
@@ -492,7 +492,7 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
           <DocSection
             no="01"
             title="サマリー"
-            className="!mt-10"
+            className="!mt-10 print:!mt-6"
             action={isEditing && data.headline.trim() ? <ResetToAuto onClick={() => updateHeaderField({ headline: '' })} /> : undefined}
           >
             {isEditing ? (
@@ -504,10 +504,10 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
                 onChange={(e) => updateHeaderField({ headline: e.target.value })}
               />
             ) : (
-              <p className="border-l-[3px] border-brand-500 pl-5 text-[15px] font-medium leading-8">{displayedHeadline}</p>
+              <p className="border-l-[3px] border-brand-500 pl-5 text-[15px] font-medium leading-8 print:leading-7">{displayedHeadline}</p>
             )}
 
-            <div className="mt-8 grid grid-cols-2 border-y border-line md:grid-cols-4 print:grid-cols-4">
+            <div className="mt-8 grid grid-cols-2 border-y border-line md:grid-cols-4 print:mt-5 print:grid-cols-4">
               {[
                 {
                   label: '売上獲得金額',
@@ -542,7 +542,7 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
               ].map((kpi, i) => (
                 <div
                   key={kpi.label}
-                  className={`px-5 py-6 print:py-4 ${i > 0 ? 'md:border-l print:border-l' : ''} ${i % 2 === 1 ? 'border-l md:border-l' : ''} ${i >= 2 ? 'border-t md:border-t-0 print:border-t-0' : ''} border-line`}
+                  className={`px-5 py-6 print:py-3 ${i > 0 ? 'md:border-l print:border-l' : ''} ${i % 2 === 1 ? 'border-l md:border-l' : ''} ${i >= 2 ? 'border-t md:border-t-0 print:border-t-0' : ''} border-line`}
                 >
                   <p className="text-xs font-bold">{kpi.label}</p>
                   <p className="text-[11px] text-slate-500">{kpi.note}</p>
@@ -599,7 +599,7 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
                     ].map((stage) => (
                       <div key={stage.label}>
                         {stage.conversion && (
-                          <div className="flex flex-wrap items-center gap-2 py-3 pl-[72px] text-xs">
+                          <div className="flex flex-wrap items-center gap-2 py-3 pl-[72px] text-xs print:py-1.5">
                             <span className="text-slate-400">↓</span>
                             <span className="text-slate-500">{stage.conversion.label}</span>
                             <span className="num text-sm font-bold">{stage.conversion.value}</span>
@@ -638,12 +638,12 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
                         const active = Math.round(p.returnRate) === Math.round(selectedReturnRate * 100);
                         return (
                           <tr key={p.returnRate} className={`border-b border-line ${active ? 'bg-brand-50' : ''}`}>
-                            <td className="py-3 pl-2 font-semibold">
+                            <td className="py-3 pl-2 font-semibold print:py-1.5">
                               <span className="num">{p.returnRate}%</span>還元
                               {active && <span className="ml-2 text-[10px] font-bold text-brand-700 print:hidden">表示中</span>}
                             </td>
-                            <td className={`num py-3 text-right font-semibold ${p.grossProfit < 0 ? 'text-slate-400' : ''}`}>{yen(p.grossProfit)}</td>
-                            <td className="num py-3 pr-2 text-right text-base font-bold text-brand-700">{p.costEffectiveness.toFixed(0)}%</td>
+                            <td className={`num py-3 text-right font-semibold print:py-1.5 ${p.grossProfit < 0 ? 'text-slate-400' : ''}`}>{yen(p.grossProfit)}</td>
+                            <td className="num py-3 pr-2 text-right text-base font-bold text-brand-700 print:py-1.5">{p.costEffectiveness.toFixed(0)}%</td>
                           </tr>
                         );
                       })}
@@ -673,7 +673,7 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
                   <p className="label">全体の傾向</p>
                   <ul className="mt-2 divide-y divide-line">
                     {calculatedData.overallTrends.map((trend) => (
-                      <li key={trend.title} className="flex gap-3 py-4 print:break-inside-avoid print:py-3">
+                      <li key={trend.title} className="flex gap-3 py-4 print:break-inside-avoid print:py-2">
                         <span className={`mt-[7px] h-2 w-2 shrink-0 rounded-full ${toneDotClass(trend.tone)}`} />
                         <div>
                           <p className="text-sm font-bold">{trend.title}</p>
@@ -720,7 +720,7 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
                         const [head, ...rest] = action.split('：');
                         const body = rest.join('：');
                         return (
-                          <li key={`${idx}-${action}`} className="flex gap-4 py-4 print:break-inside-avoid print:py-3">
+                          <li key={`${idx}-${action}`} className="flex gap-4 py-4 print:break-inside-avoid print:py-2">
                             <span className="num w-6 shrink-0 text-sm font-bold text-brand-600">{String(idx + 1).padStart(2, '0')}</span>
                             <p className="text-[13px] leading-relaxed text-ink-soft">
                               {body ? (
