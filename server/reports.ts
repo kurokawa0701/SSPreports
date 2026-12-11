@@ -6,6 +6,7 @@ export const MAX_REPORT_JSON_LENGTH = 1_000_000;
 
 export interface ReportRow {
   id: string;
+  company_id: string | null;
   client_name: string;
   period: string;
   data: string;
@@ -17,9 +18,13 @@ export interface ReportRow {
 
 export type ReportListRow = Omit<ReportRow, 'data'>;
 
+/** 一覧で返す列（本体データ data は重いので含めない） */
+export const REPORT_LIST_COLUMNS = 'id, company_id, client_name, period, created_at, created_by, updated_at, updated_by';
+
 export function toSummary(row: ReportListRow) {
   return {
     id: row.id,
+    companyId: row.company_id ?? null,
     clientName: row.client_name,
     period: row.period,
     createdAt: row.created_at,

@@ -38,7 +38,7 @@ interface PerformanceReportProps {
   // アップロード画面から遷移した直後は、顧客名などの未入力項目を埋めてもらうため
   // 編集モードで開始する
   startInEditMode?: boolean;
-  // 指定するとヘッダーに「レポート一覧に戻る」ボタンが表示され、初期画面に戻れる
+  // 指定するとヘッダーに「最初の画面に戻る」ボタンが表示され、初期画面に戻れる
   onBackToUpload?: () => void;
   // 内容が変わるたびに呼ばれる（自動保存用）。サンプルデータを開いただけの状態では呼ばれない
   onDataChange?: (data: ReportSummaryData, isEditing: boolean) => void;
@@ -481,7 +481,7 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
                 onClick={onBackToUpload}
                 className="px-3 py-1.5 text-sm font-semibold rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 transition-colors"
               >
-                レポート一覧に戻る
+                最初の画面に戻る
               </button>
             )}
             <button
@@ -608,6 +608,8 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
                 />
               </div>
             )}
+            {/* 保存されるレポートでは、誤って中身をサンプルに置き換えないようにボタンを出さない */}
+            {!onDataChange && (
             <div className="flex justify-end">
               <button
                 type="button"
@@ -617,6 +619,7 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
                 サンプルデータに戻す
               </button>
             </div>
+            )}
           </div>
         )}
         {importErrors.length > 0 && (

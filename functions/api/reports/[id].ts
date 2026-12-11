@@ -8,7 +8,7 @@
 
 import { errorResponse, json } from '../../../server/types';
 import type { Env, PagesFunction } from '../../../server/types';
-import { readReportPayload, toSummary } from '../../../server/reports';
+import { REPORT_LIST_COLUMNS, readReportPayload, toSummary } from '../../../server/reports';
 import type { ReportListRow, ReportRow } from '../../../server/reports';
 
 type IdParam = 'id';
@@ -53,7 +53,7 @@ export const onRequestPut: PagesFunction<Env, IdParam> = async ({ env, params, r
 
   if (result.meta.changes === 0) {
     const current = await env.DB.prepare(
-      'SELECT id, client_name, period, created_at, created_by, updated_at, updated_by FROM reports WHERE id = ?'
+      `SELECT ${REPORT_LIST_COLUMNS} FROM reports WHERE id = ?`
     )
       .bind(id)
       .first<ReportListRow>();
@@ -68,7 +68,7 @@ export const onRequestPut: PagesFunction<Env, IdParam> = async ({ env, params, r
   }
 
   const row = await env.DB.prepare(
-    'SELECT id, client_name, period, created_at, created_by, updated_at, updated_by FROM reports WHERE id = ?'
+    `SELECT ${REPORT_LIST_COLUMNS} FROM reports WHERE id = ?`
   )
     .bind(id)
     .first<ReportListRow>();

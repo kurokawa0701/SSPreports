@@ -7,6 +7,7 @@ import type { ReportSummaryData } from './types';
 
 export interface SavedReportSummary {
   id: string;
+  companyId: string | null;
   clientName: string;
   period: string;
   createdAt: string;
@@ -69,10 +70,13 @@ export async function getReport(id: string): Promise<SavedReport> {
   return body.report;
 }
 
-export async function createReport(data: ReportSummaryData, options?: { keepalive?: boolean }): Promise<SavedReportSummary> {
+export async function createReport(
+  data: ReportSummaryData,
+  options?: { keepalive?: boolean; companyId?: string | null }
+): Promise<SavedReportSummary> {
   const body = await request<{ report: SavedReportSummary }>('/api/reports', {
     method: 'POST',
-    body: JSON.stringify({ data }),
+    body: JSON.stringify({ data, companyId: options?.companyId ?? null }),
     keepalive: options?.keepalive,
   });
   return body.report;
@@ -94,4 +98,63 @@ export async function updateReport(
 
 export async function deleteReport(id: string): Promise<void> {
   await request<{ ok: true }>(`/api/reports/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+// ---- 企業（顧客） ----
+
+/** 企業ごとに残す要員の名簿（月をまたいで変わりにくい項目だけ） */
+export interface RosterMember {
+  id: string;
+  name: string;
+  proposalUnitPrice?: number;
+  supportFee?: number;
+  salesStartDate?: string;
+}
+
+export interface CompanySummary {
+  id: string;
+  name: string;
+  providerName: string;
+  createdAt: string;
+  createdBy: string;
+  updatedAt: string;
+  updatedBy: string;
+  reportCount: number;
+  lastPeriod: string | null;
+}
+
+export interface CompanyDetail extends CompanySummary {
+  members: RosterMember[];
+}
+
+export async function listCompanies(): Promise<CompanySummary[]> {
+  const body = await request<{ companies: CompanySummary[] }>('/api/companies');
+  return body.companies;
+}
+
+export async function getCompany(id: string): Promise<{ company: CompanyDetail; reports: SavedReportSummary[] }> {
+  return request<{ company: CompanyDetail; reports: SavedReportSummary[] }>(`/api/companies/${encodeURIComponent(id)}`);
+}
+
+export async function createCompany(input: { name: string; providerName?: string; members?: RosterMember[] }): Promise<CompanyDetail> {
+  const body = await request<{ company: CompanyDetail }>('/api/companies', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+  return body.company;
+}
+
+export async function updateCompany(
+  id: string,
+  input: { name: string; providerName?: string; members: RosterMember[] }
+): Promise<CompanyDetail> {
+  const body = await request<{ company: CompanyDetail }>(`/api/companies/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(input),
+  });
+  return body.company;
+}
+
+export async function deleteCompany(id: string): Promise<void> {
+  await request<{ ok: true }>(`/api/companies/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }

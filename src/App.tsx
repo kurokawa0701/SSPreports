@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import PerformanceReport from './PerformanceReport';
-import UploadScreen from './UploadScreen';
-import type { SavedReportsState } from './UploadScreen';
+import StartScreen from './StartScreen';
 import type { ReportSummaryData } from './types';
 import type { ReportDraft } from './draftStorage';
 import { clearDraft, loadDraft } from './draftStorage';
-import { createReport, deleteReport, getReport, listReports } from './reportsApi';
+import type { SavedReport } from './reportsApi';
+import { sampleReportData } from './sampleData';
 import { useReportAutosave } from './useReportAutosave';
 
 interface Session {
@@ -13,54 +13,37 @@ interface Session {
   key: number;
   data: ReportSummaryData;
   startInEditMode: boolean;
+  /** サンプルは試し用なので保存しない */
+  saveEnabled: boolean;
 }
 
-function createBlankReport(): ReportSummaryData {
-  return {
-    clientName: '',
-    period: '',
-    headline: '',
-    members: [
-      {
-        id: typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : `m-${Date.now()}`,
-        name: '要員1',
-        proposals: 0,
-        interviews: 0,
-        offers: 0,
-        unitPrice: 0,
-        supportFee: 0,
-      },
-    ],
-  };
+const LAST_COMPANY_KEY = 'ssp-last-company-v1';
+
+function loadLastCompany(): string | null {
+  try {
+    return window.localStorage.getItem(LAST_COMPANY_KEY);
+  } catch {
+    return null;
+  }
 }
 
-function errorMessage(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
+function saveLastCompany(companyId: string | null) {
+  try {
+    if (companyId) window.localStorage.setItem(LAST_COMPANY_KEY, companyId);
+    else window.localStorage.removeItem(LAST_COMPANY_KEY);
+  } catch {
+    // 覚えておけないだけで、動作には影響しない
+  }
 }
 
 function App() {
   const [session, setSession] = useState<Session | null>(null);
+  // 最後に選んでいた企業（一覧に戻ったとき・次に開いたときに選び直さなくて済むように）
+  const [companyId, setCompanyId] = useState<string | null>(() => loadLastCompany());
   // サーバーに保存できていない作業の控え（あれば初期画面に「続きから再開」を出す）
   const [draft, setDraft] = useState<ReportDraft | null>(() => loadDraft());
-  const [savedReports, setSavedReports] = useState<SavedReportsState>({ status: 'loading' });
-  const [busyMessage, setBusyMessage] = useState<string | null>(null);
   const autosave = useReportAutosave();
   const { begin, flush, handleChange, detach } = autosave;
-
-  const refreshList = useCallback(async () => {
-    setSavedReports((prev) => (prev.status === 'ok' ? prev : { status: 'loading' }));
-    try {
-      setSavedReports({ status: 'ok', reports: await listReports() });
-    } catch (e) {
-      setSavedReports({ status: 'error', message: errorMessage(e) });
-    }
-  }, []);
-
-  // 初期画面を表示するたびに一覧を取り直す（他の人が保存したレポートも反映するため）
-  useEffect(() => {
-    if (session) return;
-    void refreshList();
-  }, [session, refreshList]);
 
   // タブを閉じる・別のタブに切り替えるときは、待たずにすぐ保存する
   useEffect(() => {
@@ -72,58 +55,25 @@ function App() {
     return () => document.removeEventListener('visibilitychange', onHide);
   }, [session, flush]);
 
-  const openSession = (data: ReportSummaryData, startInEditMode: boolean, reportId: string | null, baseUpdatedAt: string | null) => {
-    begin(reportId, baseUpdatedAt);
-    setSession({ key: Date.now(), data, startInEditMode });
+  const handleCompanyChange = (id: string | null) => {
+    setCompanyId(id);
+    saveLastCompany(id);
   };
 
-  // ファイル読み込み・サンプル：まだサーバーには無い新規レポートとして開く（編集した時点で保存される）
-  const handleLoad = (data: ReportSummaryData, editMode: boolean) => openSession(data, editMode, null, null);
-
-  const handleNewBlank = () => openSession(createBlankReport(), true, null, null);
-
-  const handleOpenSaved = async (id: string) => {
-    setBusyMessage('レポートを開いています…');
-    try {
-      const report = await getReport(id);
-      openSession(report.data, false, report.id, report.updatedAt);
-    } catch (e) {
-      window.alert(`レポートを開けませんでした。\n${errorMessage(e)}`);
-      void refreshList();
-    } finally {
-      setBusyMessage(null);
-    }
+  const handleOpenReport = (report: SavedReport, startInEditMode: boolean) => {
+    begin(report.id, report.updatedAt);
+    setSession({ key: Date.now(), data: report.data, startInEditMode, saveEnabled: true });
   };
 
-  // 複製：前月のレポートをもとに今月分を作る使い方を想定し、複製したものを編集モードで開く
-  const handleDuplicate = async (id: string) => {
-    setBusyMessage('レポートを複製しています…');
-    try {
-      const source = await getReport(id);
-      const data: ReportSummaryData = { ...source.data, period: source.data.period ? `${source.data.period}（コピー）` : '' };
-      const created = await createReport(data);
-      openSession(data, true, created.id, created.updatedAt);
-    } catch (e) {
-      window.alert(`レポートを複製できませんでした。\n${errorMessage(e)}`);
-      void refreshList();
-    } finally {
-      setBusyMessage(null);
-    }
-  };
-
-  const handleDelete = async (id: string, label: string) => {
-    if (!window.confirm(`「${label}」を削除しますか？\n削除すると、チーム全員の一覧から消え、元に戻せません。`)) return;
-    try {
-      await deleteReport(id);
-    } catch (e) {
-      window.alert(`削除できませんでした。\n${errorMessage(e)}`);
-    }
-    void refreshList();
+  const handleOpenSample = () => {
+    detach();
+    setSession({ key: Date.now(), data: sampleReportData, startInEditMode: false, saveEnabled: false });
   };
 
   const handleResumeDraft = () => {
     if (!draft) return;
-    openSession(draft.data, draft.isEditing, draft.reportId ?? null, draft.baseUpdatedAt ?? null);
+    begin(draft.reportId ?? null, draft.baseUpdatedAt ?? null);
+    setSession({ key: Date.now(), data: draft.data, startInEditMode: draft.isEditing, saveEnabled: true });
     // 控えの内容をそのままサーバーへ保存し直す
     handleChange(draft.data, draft.isEditing);
     setDraft(null);
@@ -135,15 +85,17 @@ function App() {
     setDraft(null);
   };
 
-  const handleBackToUpload = async () => {
-    const allSaved = await flush();
-    if (
-      !allSaved &&
-      !window.confirm(
-        'まだ保存サーバーに保存できていない変更があります。\nこのブラウザには控えが残るので、一覧の「続きから再開」から戻れます。一覧に戻りますか？'
-      )
-    ) {
-      return;
+  const handleBack = async () => {
+    if (session?.saveEnabled) {
+      const allSaved = await flush();
+      if (
+        !allSaved &&
+        !window.confirm(
+          'まだ保存サーバーに保存できていない変更があります。\nこのブラウザには控えが残るので、最初の画面の「続きから再開」から戻れます。最初の画面に戻りますか？'
+        )
+      ) {
+        return;
+      }
     }
     setDraft(loadDraft());
     setSession(null);
@@ -151,15 +103,11 @@ function App() {
 
   if (!session) {
     return (
-      <UploadScreen
-        onLoad={handleLoad}
-        onNewBlank={handleNewBlank}
-        savedReports={savedReports}
-        onRetryList={() => void refreshList()}
-        onOpenSaved={(id) => void handleOpenSaved(id)}
-        onDuplicate={(id) => void handleDuplicate(id)}
-        onDelete={(id, label) => void handleDelete(id, label)}
-        busyMessage={busyMessage}
+      <StartScreen
+        initialCompanyId={companyId}
+        onCompanyChange={handleCompanyChange}
+        onOpenReport={handleOpenReport}
+        onOpenSample={handleOpenSample}
         draft={draft}
         onResumeDraft={handleResumeDraft}
         onDiscardDraft={handleDiscardDraft}
@@ -173,10 +121,10 @@ function App() {
         key={session.key}
         data={session.data}
         startInEditMode={session.startInEditMode}
-        onBackToUpload={() => void handleBackToUpload()}
-        onDataChange={handleChange}
+        onBackToUpload={() => void handleBack()}
+        onDataChange={session.saveEnabled ? handleChange : undefined}
         onResetToSample={detach}
-        saveStatus={autosave.status}
+        saveStatus={session.saveEnabled ? autosave.status : undefined}
       />
     </div>
   );
