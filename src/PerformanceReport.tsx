@@ -1,6 +1,6 @@
 // PerformanceReport.tsx
 // レポート画面。上部の操作バー（戻る・保存状態・還元率・編集・PDF）と、
-// 顧客に提出する「書類」本体（表紙／サマリー／ファネル／傾向と対策／要員別詳細／全体診断）からなる。
+// 顧客に提出する「書類」本体（表紙／サマリー／ファネル／傾向と対策／要員別詳細）からなる。
 // 書類部分は画面でも印刷（PDF）でも同じ見た目になるよう、紙面を模したレイアウトにしている。
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
@@ -12,7 +12,6 @@ import {
   OFFER_RATE_GOOD_THRESHOLD,
   buildActionPlan,
   buildAutoHeadline,
-  buildOverallDiagnosisSummary,
   buildOverallTrends,
   diagnoseMember,
   evaluateAbove,
@@ -161,12 +160,10 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
   const [selectedReturnRate, setSelectedReturnRate] = useState(0.7);
   const [importErrors, setImportErrors] = useState<string[]>([]);
   const [showImport, setShowImport] = useState(false);
-  const [copied, setCopied] = useState(false);
   // 印刷/PDF出力時に、主要セクションをそれぞれ新しいページから始めるかどうか。
   // 紙に印刷して配布する場合はセクションが混ざらない方が読みやすく、
   // メールでPDFを送るだけの場合はページ数を抑えたい、という二つの使い方があるため切り替え可能にしている。
   const [sectionPerPage, setSectionPerPage] = useState(true);
-  const copyResetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // 自動保存：内容が変わるたびに親（App）へ知らせ、保存サーバーとブラウザの控えに保存してもらう。
   // 開いた直後（まだ何も変えていない状態）と、サンプルデータを開いただけの状態は保存しない。
@@ -236,7 +233,6 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
       actionPlan: buildActionPlan(diagnosisGroups),
       overallTrends: buildOverallTrends(counts, diagnosisGroups, totals.offerMembers),
       autoHeadline: buildAutoHeadline(counts),
-      autoDiagnosisSummaryText: buildOverallDiagnosisSummary(counts, diagnosisGroups),
       interviewEvaluation: evaluateAbove(totals.interviewRate, INTERVIEW_RATE_LOW_THRESHOLD, '非常に高い水準', '改善の余地あり'),
       offerEvaluation: evaluateAbove(totals.offerRate, OFFER_RATE_GOOD_THRESHOLD, '良好な水準', '重要課題'),
     };
@@ -258,13 +254,9 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
     : calculatedData.actionPlan;
   const actionPlanEditItems = data.actionPlanText ? data.actionPlanText.split('\n') : calculatedData.actionPlan;
 
-  const displayedDiagnosisSummaryText = data.diagnosisSummaryText?.trim()
-    ? data.diagnosisSummaryText
-    : calculatedData.autoDiagnosisSummaryText;
-
   // --- 編集ハンドラ ---
   const updateHeaderField = (
-    patch: Partial<Pick<ReportSummaryData, 'clientName' | 'period' | 'headline' | 'actionPlanText' | 'diagnosisSummaryText' | 'providerName'>>
+    patch: Partial<Pick<ReportSummaryData, 'clientName' | 'period' | 'headline' | 'actionPlanText' | 'providerName'>>
   ) => {
     setData((p) => ({ ...p, ...patch }));
   };
@@ -310,17 +302,6 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
     setData(sampleReportData);
     setImportErrors([]);
     onResetToSample?.();
-  };
-
-  const handleCopyDiagnosis = async () => {
-    try {
-      await navigator.clipboard?.writeText(displayedDiagnosisSummaryText);
-    } catch {
-      // クリップボードが使えない環境でも、文章は画面上で選択してコピーできる
-    }
-    setCopied(true);
-    if (copyResetTimer.current) clearTimeout(copyResetTimer.current);
-    copyResetTimer.current = setTimeout(() => setCopied(false), 1800);
   };
 
   const handleDownloadPdf = () => {
@@ -1061,45 +1042,6 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
             )}
           </DocSection>
 
-          {/* ---- 05 全体診断（コピー用） ---- */}
-          {hasMembers && (
-            <DocSection
-              no="05"
-              title="全体診断"
-              className="print-section"
-              action={
-                <div className="flex items-center gap-1">
-                  {isEditing && data.diagnosisSummaryText?.trim() && (
-                    <ResetToAuto onClick={() => updateHeaderField({ diagnosisSummaryText: '' })} />
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyDiagnosis()}
-                    className={`btn btn-sm ${copied ? 'bg-emerald-50 text-emerald-800' : 'btn-outline'}`}
-                  >
-                    <Icon name={copied ? 'check' : 'copy'} size={14} />
-                    {copied ? 'コピーしました' : '文章をコピー'}
-                  </button>
-                </div>
-              }
-            >
-              <p className="mb-3 text-xs text-slate-500 print:hidden">メールやチャットに貼り付けて使える、テキストのみの総括です。</p>
-              {isEditing ? (
-                <textarea
-                  aria-label="全体診断"
-                  className="field text-[13px]"
-                  rows={12}
-                  value={data.diagnosisSummaryText?.trim() ? data.diagnosisSummaryText : calculatedData.autoDiagnosisSummaryText}
-                  onChange={(e) => updateHeaderField({ diagnosisSummaryText: e.target.value })}
-                />
-              ) : (
-                <p className="whitespace-pre-wrap rounded-md bg-slate-50 px-6 py-5 text-[13px] leading-7 text-ink-soft print:bg-transparent print:p-0 print:text-[11px] print:leading-6">
-                  {displayedDiagnosisSummaryText}
-                </p>
-              )}
-            </DocSection>
-          )}
-
           {/* ---- 書類の末尾 ---- */}
           <footer className="mt-16 flex items-center justify-between border-t border-line pt-5 text-[11px] text-slate-500 print:mt-10">
             <span>{data.providerName?.trim() || 'Neighbor Engineers'} ・ SSP（SES）活動レポート</span>
@@ -1116,7 +1058,7 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
               onChange={(e) => setSectionPerPage(e.target.checked)}
               className="h-4 w-4 accent-[#0088c7]"
             />
-            PDFでは「要員別の詳細」「全体診断」を新しいページから始める（印刷して配布する場合におすすめ）
+            PDFでは「要員別の詳細」を新しいページから始める（印刷して配布する場合におすすめ）
           </label>
           <button type="button" onClick={handleDownloadPdf} className="btn btn-primary">
             <Icon name="printer" size={15} />

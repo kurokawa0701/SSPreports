@@ -40,7 +40,7 @@ export interface ReportSummaryData {
   members: MemberData[];
   // 「今後の対策」の自由編集テキスト（1行1項目）。空/未入力なら診断結果から自動生成した内容を表示する。
   actionPlanText?: string;
-  // 「全体診断（コピペ用）」の自由編集テキスト。空/未入力なら診断結果から自動生成した内容を表示する。
+  // 以前の「全体診断（コピペ用）」欄の編集内容。欄は廃止したが、保存済みデータとの互換のため型だけ残している。
   diagnosisSummaryText?: string;
   // レポート作成会社名（表紙ページに表示。社外提出用のPDFを想定）
   providerName?: string;
