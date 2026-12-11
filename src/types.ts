@@ -44,6 +44,34 @@ export interface ReportSummaryData {
   diagnosisSummaryText?: string;
   // レポート作成会社名（表紙ページに表示。社外提出用のPDFを想定）
   providerName?: string;
+  // 「02 活動ファネルと収益性」の手修正。未入力の項目は要員データからの自動計算を表示する。
+  // ここを直してもレポート内の他の数字（サマリーのKPIや要員別の詳細）は変わらない。
+  funnelOverride?: FunnelOverride;
+  profitOverride?: ProfitOverride;
+  // 「03 全体の傾向」の手修正。未設定なら診断結果から自動生成した内容を表示する。
+  trendsOverride?: TrendItem[];
+}
+
+export interface FunnelOverride {
+  proposals?: number;
+  interviews?: number;
+  offers?: number;
+  interviewRateText?: string; // 例: "60.9%"
+  interviewLabel?: string;    // 例: "非常に高い水準"
+  offerRateText?: string;
+  offerLabel?: string;
+}
+
+export interface ProfitOverride {
+  // キーは還元率（"60" / "70" / "80"）
+  rows?: Record<string, { grossProfit?: number; costEffectiveness?: number }>;
+  note?: string;
+}
+
+export interface TrendItem {
+  tone: DiagnosisTone;
+  title: string;
+  detail: string;
 }
 
 // 還元率別損益シミュレーションの選択肢 (60% / 70% / 80%)

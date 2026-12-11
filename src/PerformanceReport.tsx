@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 // レポート作成元（自社）のロゴ。顧客企業によらず、どのレポートでも同じロゴを表示する。
 import providerLogoUrl from './assets/neighbor-engineers-logo.png';
-import type { Diagnosis, MemberCalculation, MemberData, ProfitScenario, ReportSummaryData } from './types';
+import type { Diagnosis, DiagnosisTone, FunnelOverride, MemberCalculation, MemberData, ProfitScenario, ReportSummaryData, TrendItem } from './types';
 import {
   INTERVIEW_RATE_LOW_THRESHOLD,
   OFFER_RATE_GOOD_THRESHOLD,
@@ -135,6 +135,14 @@ function DocSection({
   );
 }
 
+/** 「全体の傾向」の点の色の選択肢 */
+const TREND_TONES: { tone: DiagnosisTone; label: string }[] = [
+  { tone: 'success', label: '良い点（緑）' },
+  { tone: 'warning', label: '課題（黄）' },
+  { tone: 'info', label: '情報（青）' },
+  { tone: 'neutral', label: 'その他（灰）' },
+];
+
 /** 「自動生成に戻す」リンク */
 function ResetToAuto({ onClick }: { onClick: () => void }) {
   return (
@@ -254,6 +262,30 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
     : calculatedData.actionPlan;
   const actionPlanEditItems = data.actionPlanText ? data.actionPlanText.split('\n') : calculatedData.actionPlan;
 
+  // 「02 活動ファネルと収益性」の表示値。手修正（funnelOverride / profitOverride）があればそれを優先する。
+  const fo = data.funnelOverride ?? {};
+  const funnel = {
+    proposals: fo.proposals ?? totals.proposals,
+    interviews: fo.interviews ?? totals.interviews,
+    offers: fo.offers ?? totals.offers,
+  };
+  const funnelInterviewRate = funnel.proposals > 0 ? funnel.interviews / funnel.proposals : 0;
+  const funnelOfferRate = funnel.interviews > 0 ? funnel.offers / funnel.interviews : 0;
+  const autoInterviewEvaluation = evaluateAbove(funnelInterviewRate, INTERVIEW_RATE_LOW_THRESHOLD, '非常に高い水準', '改善の余地あり');
+  const autoOfferEvaluation = evaluateAbove(funnelOfferRate, OFFER_RATE_GOOD_THRESHOLD, '良好な水準', '重要課題');
+  const profitRows = calculatedData.profitData.map((p) => {
+    const o = data.profitOverride?.rows?.[String(p.returnRate)] ?? {};
+    const grossProfit = o.grossProfit ?? p.grossProfit;
+    const costEffectiveness =
+      o.costEffectiveness ?? (o.grossProfit !== undefined ? (grossProfit / COST_EFFECTIVENESS_BASELINE) * 100 : p.costEffectiveness);
+    return { ...p, grossProfit, costEffectiveness };
+  });
+  const autoProfitNote = `実質粗利＝売上獲得金額×（1−還元率）−支援費合計（${yen(totals.supportFee)}）。費用対効果＝実質粗利÷35万円。`;
+  const hasSection02Override = Boolean(data.funnelOverride || data.profitOverride);
+
+  // 「03 全体の傾向」の表示値
+  const trends: TrendItem[] = data.trendsOverride ?? calculatedData.overallTrends;
+
   // --- 編集ハンドラ ---
   const updateHeaderField = (
     patch: Partial<Pick<ReportSummaryData, 'clientName' | 'period' | 'headline' | 'actionPlanText' | 'providerName'>>
@@ -272,6 +304,24 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
     writeActionPlanItems(actionPlanEditItems.map((s, i) => (i === index ? value : s)));
   const removeActionPlanItem = (index: number) => writeActionPlanItems(actionPlanEditItems.filter((_, i) => i !== index));
   const addActionPlanItem = () => writeActionPlanItems([...actionPlanEditItems, '']);
+
+  const updateFunnel = (patch: Partial<FunnelOverride>) =>
+    setData((p) => ({ ...p, funnelOverride: { ...p.funnelOverride, ...patch } }));
+  const updateProfitRow = (returnRate: number, patch: { grossProfit?: number; costEffectiveness?: number }) =>
+    setData((p) => {
+      const rows = p.profitOverride?.rows ?? {};
+      const key = String(returnRate);
+      return { ...p, profitOverride: { ...p.profitOverride, rows: { ...rows, [key]: { ...rows[key], ...patch } } } };
+    });
+  const updateProfitNote = (note: string) => setData((p) => ({ ...p, profitOverride: { ...p.profitOverride, note } }));
+  const resetSection02 = () => setData((p) => ({ ...p, funnelOverride: undefined, profitOverride: undefined }));
+
+  const writeTrends = (items: TrendItem[]) => setData((p) => ({ ...p, trendsOverride: items }));
+  const updateTrend = (index: number, patch: Partial<TrendItem>) =>
+    writeTrends(trends.map((t, i) => (i === index ? { ...t, ...patch } : t)));
+  const removeTrend = (index: number) => writeTrends(trends.filter((_, i) => i !== index));
+  const addTrend = () => writeTrends([...trends, { tone: 'neutral', title: '', detail: '' }]);
+  const resetSection03 = () => setData((p) => ({ ...p, actionPlanText: '', trendsOverride: undefined }));
 
   const updateMember = (id: string, patch: Partial<MemberData>) => {
     setData((p) => ({ ...p, members: p.members.map((m) => (m.id === id ? { ...m, ...patch } : m)) }));
@@ -561,7 +611,16 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
           </DocSection>
 
           {/* ---- 02 活動ファネルと収益性 ---- */}
-          <DocSection no="02" title="活動ファネルと収益性">
+          <DocSection
+            no="02"
+            title="活動ファネルと収益性"
+            action={isEditing && hasSection02Override ? <ResetToAuto onClick={resetSection02} /> : undefined}
+          >
+            {isEditing && hasMembers && (
+              <p className="-mt-2 mb-5 text-[11px] text-slate-500 print:hidden">
+                この欄の数字と文言は直接書き換えられます。書き換えた内容はこの欄の表示だけに反映され、サマリーや要員別の詳細の数字は変わりません。
+              </p>
+            )}
             {hasMembers ? (
               <div className="grid gap-12 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] print:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] print:gap-8">
                 {/* ファネル */}
@@ -569,30 +628,36 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
                   <p className="label">提案からオファーまで</p>
                   <div className="mt-4">
                     {[
-                      { label: '提案', value: totals.proposals, prev: prev?.proposals, width: 100, color: 'bg-ink' },
+                      { key: 'proposals' as const, label: '提案', value: funnel.proposals, width: funnel.proposals > 0 ? 100 : 0, color: 'bg-ink' },
                       {
+                        key: 'interviews' as const,
                         label: '面談',
-                        value: totals.interviews,
-                        prev: prev?.interviews,
-                        width: totals.proposals > 0 ? Math.min(100, (totals.interviews / totals.proposals) * 100) : 0,
+                        value: funnel.interviews,
+                        width: funnel.proposals > 0 ? Math.min(100, (funnel.interviews / funnel.proposals) * 100) : 0,
                         color: 'bg-brand-600',
                         conversion: {
                           label: '面談移行率',
-                          value: rate(totals.interviews, totals.proposals),
-                          evaluation: calculatedData.interviewEvaluation,
+                          rateKey: 'interviewRateText' as const,
+                          labelKey: 'interviewLabel' as const,
+                          value: fo.interviewRateText ?? rate(funnel.interviews, funnel.proposals),
+                          tone: autoInterviewEvaluation.tone,
+                          tag: fo.interviewLabel ?? autoInterviewEvaluation.label,
                           delta: <Delta current={totals.interviewRate} previous={prev?.interviewRate} kind="pt" />,
                         },
                       },
                       {
+                        key: 'offers' as const,
                         label: 'オファー',
-                        value: totals.offers,
-                        prev: prev?.offers,
-                        width: totals.proposals > 0 ? Math.max(Math.min(100, (totals.offers / totals.proposals) * 100), totals.offers > 0 ? 3 : 0) : 0,
+                        value: funnel.offers,
+                        width: funnel.proposals > 0 ? Math.max(Math.min(100, (funnel.offers / funnel.proposals) * 100), funnel.offers > 0 ? 3 : 0) : 0,
                         color: 'bg-brand-500',
                         conversion: {
                           label: 'オファー獲得率',
-                          value: rate(totals.offers, totals.interviews),
-                          evaluation: calculatedData.offerEvaluation,
+                          rateKey: 'offerRateText' as const,
+                          labelKey: 'offerLabel' as const,
+                          value: fo.offerRateText ?? rate(funnel.offers, funnel.interviews),
+                          tone: autoOfferEvaluation.tone,
+                          tag: fo.offerLabel ?? autoOfferEvaluation.label,
                           delta: <Delta current={totals.offerRate} previous={prev?.offerRate} kind="pt" />,
                         },
                       },
@@ -602,9 +667,29 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
                           <div className="flex flex-wrap items-center gap-2 py-3 pl-[72px] text-xs print:py-1.5">
                             <span className="text-slate-400">↓</span>
                             <span className="text-slate-500">{stage.conversion.label}</span>
-                            <span className="num text-sm font-bold">{stage.conversion.value}</span>
-                            <Tag tone={stage.conversion.evaluation.tone}>{stage.conversion.evaluation.label}</Tag>
-                            {stage.conversion.delta}
+                            {isEditing ? (
+                              <>
+                                <input
+                                  aria-label={stage.conversion.label}
+                                  className="field num h-7 w-20 text-sm font-bold"
+                                  value={stage.conversion.value}
+                                  onChange={(e) => updateFunnel({ [stage.conversion.rateKey]: e.target.value })}
+                                />
+                                <input
+                                  aria-label={`${stage.conversion.label}の評価`}
+                                  className="field h-7 w-36 text-[11px] font-bold"
+                                  placeholder="評価（空欄で非表示）"
+                                  value={stage.conversion.tag}
+                                  onChange={(e) => updateFunnel({ [stage.conversion.labelKey]: e.target.value })}
+                                />
+                              </>
+                            ) : (
+                              <>
+                                <span className="num text-sm font-bold">{stage.conversion.value}</span>
+                                {stage.conversion.tag.trim() && <Tag tone={stage.conversion.tone}>{stage.conversion.tag}</Tag>}
+                              </>
+                            )}
+                            {!data.funnelOverride && stage.conversion.delta}
                           </div>
                         )}
                         <div className="flex items-center gap-4">
@@ -612,10 +697,24 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
                           <div className="h-3 flex-1 overflow-hidden rounded-sm bg-slate-100">
                             <div className={`h-full rounded-sm ${stage.color}`} style={{ width: `${stage.width}%` }} />
                           </div>
-                          <span className="num w-16 shrink-0 text-right text-xl font-bold">
-                            {stage.value}
-                            <span className="ml-0.5 text-xs font-semibold text-slate-500">件</span>
-                          </span>
+                          {isEditing ? (
+                            <span className="flex w-24 shrink-0 items-center justify-end gap-1">
+                              <input
+                                type="number"
+                                min={0}
+                                aria-label={`${stage.label}件数`}
+                                className="field num h-8 w-16 text-right font-bold"
+                                value={stage.value}
+                                onChange={(e) => updateFunnel({ [stage.key]: Number(e.target.value) || 0 })}
+                              />
+                              <span className="text-xs font-semibold text-slate-500">件</span>
+                            </span>
+                          ) : (
+                            <span className="num w-16 shrink-0 text-right text-xl font-bold">
+                              {stage.value}
+                              <span className="ml-0.5 text-xs font-semibold text-slate-500">件</span>
+                            </span>
+                          )}
                         </div>
                       </div>
                     ))}
@@ -634,7 +733,7 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
                       </tr>
                     </thead>
                     <tbody>
-                      {calculatedData.profitData.map((p) => {
+                      {profitRows.map((p) => {
                         const active = Math.round(p.returnRate) === Math.round(selectedReturnRate * 100);
                         return (
                           <tr key={p.returnRate} className={`border-b border-line ${active ? 'bg-brand-50' : ''}`}>
@@ -642,17 +741,54 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
                               <span className="num">{p.returnRate}%</span>還元
                               {active && <span className="ml-2 text-[10px] font-bold text-brand-700 print:hidden">表示中</span>}
                             </td>
-                            <td className={`num py-3 text-right font-semibold print:py-1.5 ${p.grossProfit < 0 ? 'text-slate-400' : ''}`}>{yen(p.grossProfit)}</td>
-                            <td className="num py-3 pr-2 text-right text-base font-bold text-brand-700 print:py-1.5">{p.costEffectiveness.toFixed(0)}%</td>
+                            {isEditing ? (
+                              <>
+                                <td className="py-2 text-right">
+                                  <input
+                                    type="number"
+                                    aria-label={`${p.returnRate}%還元の実質粗利`}
+                                    className="field num h-8 w-32 text-right"
+                                    value={Math.round(p.grossProfit)}
+                                    onChange={(e) => updateProfitRow(p.returnRate, { grossProfit: Number(e.target.value) || 0 })}
+                                  />
+                                </td>
+                                <td className="py-2 pr-2 text-right">
+                                  <span className="inline-flex items-center gap-1">
+                                    <input
+                                      type="number"
+                                      aria-label={`${p.returnRate}%還元の費用対効果`}
+                                      className="field num h-8 w-20 text-right"
+                                      value={Math.round(p.costEffectiveness)}
+                                      onChange={(e) => updateProfitRow(p.returnRate, { costEffectiveness: Number(e.target.value) || 0 })}
+                                    />
+                                    <span className="text-xs text-slate-500">%</span>
+                                  </span>
+                                </td>
+                              </>
+                            ) : (
+                              <>
+                                <td className={`num py-3 text-right font-semibold print:py-1.5 ${p.grossProfit < 0 ? 'text-slate-400' : ''}`}>{yen(p.grossProfit)}</td>
+                                <td className="num py-3 pr-2 text-right text-base font-bold text-brand-700 print:py-1.5">{p.costEffectiveness.toFixed(0)}%</td>
+                              </>
+                            )}
                           </tr>
                         );
                       })}
                     </tbody>
                   </table>
-                  <p className="mt-3 text-[11px] leading-relaxed text-slate-500">
-                    実質粗利＝売上獲得金額×（1−還元率）−支援費合計（<span className="num">{yen(totals.supportFee)}</span>）。
-                    費用対効果＝実質粗利÷35万円。
-                  </p>
+                  {isEditing ? (
+                    <textarea
+                      aria-label="還元率表の注記"
+                      className="field mt-3 text-[11px] leading-relaxed"
+                      rows={2}
+                      value={data.profitOverride?.note ?? autoProfitNote}
+                      onChange={(e) => updateProfitNote(e.target.value)}
+                    />
+                  ) : (
+                    (data.profitOverride?.note ?? autoProfitNote).trim() && (
+                      <p className="mt-3 whitespace-pre-line text-[11px] leading-relaxed text-slate-500">{data.profitOverride?.note ?? autoProfitNote}</p>
+                    )
+                  )}
                 </div>
               </div>
             ) : (
@@ -665,23 +801,77 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
             no="03"
             title="全体の傾向と対策"
             className="print:break-inside-avoid"
-            action={isEditing && data.actionPlanText?.trim() ? <ResetToAuto onClick={() => updateHeaderField({ actionPlanText: '' })} /> : undefined}
+            action={isEditing && (data.actionPlanText?.trim() || data.trendsOverride) ? <ResetToAuto onClick={resetSection03} /> : undefined}
           >
             {hasMembers ? (
               <div className="grid gap-12 md:grid-cols-2 print:grid-cols-2 print:gap-8">
                 <div>
                   <p className="label">全体の傾向</p>
-                  <ul className="mt-2 divide-y divide-line">
-                    {calculatedData.overallTrends.map((trend) => (
-                      <li key={trend.title} className="flex gap-3 py-4 print:break-inside-avoid print:py-2">
-                        <span className={`mt-[7px] h-2 w-2 shrink-0 rounded-full ${toneDotClass(trend.tone)}`} />
-                        <div>
-                          <p className="text-sm font-bold">{trend.title}</p>
-                          <p className="mt-1 text-[13px] leading-relaxed text-ink-soft">{trend.detail}</p>
+                  {isEditing ? (
+                    <div className="mt-4 space-y-4">
+                      {trends.map((trend, idx) => (
+                        <div key={idx} className="flex items-start gap-3">
+                          <div className="mt-2 flex shrink-0 flex-col gap-1.5" role="radiogroup" aria-label="色">
+                            {TREND_TONES.map((t) => (
+                              <button
+                                key={t.tone}
+                                type="button"
+                                role="radio"
+                                aria-checked={trend.tone === t.tone}
+                                aria-label={t.label}
+                                title={t.label}
+                                onClick={() => updateTrend(idx, { tone: t.tone })}
+                                className={`h-3 w-3 rounded-full ${toneDotClass(t.tone)} ${trend.tone === t.tone ? 'ring-2 ring-ink ring-offset-1' : 'opacity-40 hover:opacity-100'}`}
+                              />
+                            ))}
+                          </div>
+                          <div className="flex-1 space-y-2">
+                            <input
+                              aria-label="傾向の見出し"
+                              className="field h-9 text-sm font-bold"
+                              placeholder="見出し（例：面談移行率 60.9%）"
+                              value={trend.title}
+                              onChange={(e) => updateTrend(idx, { title: e.target.value })}
+                            />
+                            <textarea
+                              aria-label="傾向の本文"
+                              className="field text-[13px]"
+                              rows={2}
+                              placeholder="本文"
+                              value={trend.detail}
+                              onChange={(e) => updateTrend(idx, { detail: e.target.value })}
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => removeTrend(idx)}
+                            aria-label="この傾向を削除"
+                            className="btn btn-ghost btn-sm mt-1 px-2 text-slate-400 hover:text-red-700"
+                          >
+                            <Icon name="x" size={14} />
+                          </button>
                         </div>
-                      </li>
-                    ))}
-                  </ul>
+                      ))}
+                      <button type="button" onClick={addTrend} className="btn btn-ghost btn-sm ml-6 text-brand-700">
+                        <Icon name="plus" size={14} />
+                        傾向を追加
+                      </button>
+                    </div>
+                  ) : (
+                    <ul className="mt-2 divide-y divide-line">
+                      {trends
+                        .filter((t) => t.title.trim() || t.detail.trim())
+                        .map((trend, idx) => (
+                          <li key={`${idx}-${trend.title}`} className="flex gap-3 py-4 print:break-inside-avoid print:py-2">
+                            <span className={`mt-[7px] h-2 w-2 shrink-0 rounded-full ${toneDotClass(trend.tone)}`} />
+                            <div>
+                              <p className="text-sm font-bold">{trend.title}</p>
+                              <p className="mt-1 whitespace-pre-line text-[13px] leading-relaxed text-ink-soft">{trend.detail}</p>
+                            </div>
+                          </li>
+                        ))}
+                    </ul>
+                  )}
                 </div>
                 <div>
                   <p className="label">今後の対策</p>
