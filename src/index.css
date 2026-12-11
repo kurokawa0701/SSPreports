@@ -1,12 +1,182 @@
 @import "tailwindcss";
 
+/*
+ * デザイントークン
+ * - 文字・主要ボタン：ink（濃紺）。アクセントはロゴの青（brand-500 = #00A1E9）だけに絞る。
+ * - 良い／注意は emerald / amber（Tailwind標準）を使い、色数を増やさない。
+ * - 角丸は2種類のみ：操作部品 6px（rounded-md）、面 12px（rounded-xl）。
+ * - 数字は Plus Jakarta Sans の等幅数字（.num）で揃える。
+ */
 @theme {
   --font-sans: 'Noto Sans JP', 'Plus Jakarta Sans', system-ui, sans-serif;
   --font-display: 'Plus Jakarta Sans', 'Noto Sans JP', system-ui, sans-serif;
+
+  --color-ink: #0e1b2c;
+  --color-ink-soft: #3b4a5c;
+  --color-paper: #f3f5f8;
+  --color-line: #e3e8ee;
+
+  --color-brand-50: #eaf7fd;
+  --color-brand-100: #cdeefb;
+  --color-brand-200: #9edcf6;
+  --color-brand-500: #00a1e9;
+  --color-brand-600: #0088c7;
+  --color-brand-700: #006da0;
+  --color-brand-800: #0a5578;
+}
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+  }
+  body {
+    background: var(--color-paper);
+    color: var(--color-ink);
+  }
+  ::selection {
+    background: var(--color-brand-100);
+  }
+  /* 数値入力のスピンボタンは誤操作の元なので出さない */
+  input[type='number']::-webkit-outer-spin-button,
+  input[type='number']::-webkit-inner-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+  input[type='number'] {
+    -moz-appearance: textfield;
+  }
+}
+
+@layer components {
+  .num {
+    font-family: var(--font-display);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.4rem;
+    height: 2.25rem;
+    padding: 0 0.875rem;
+    border-radius: 0.375rem;
+    font-size: 0.8125rem;
+    font-weight: 700;
+    white-space: nowrap;
+    transition: background-color 0.15s, border-color 0.15s, color 0.15s;
+  }
+  .btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  .btn:focus-visible,
+  .field:focus-visible {
+    outline: 2px solid var(--color-brand-500);
+    outline-offset: 1px;
+  }
+  .btn-primary {
+    background: var(--color-ink);
+    color: #fff;
+  }
+  .btn-primary:hover:not(:disabled) {
+    background: #1c2e44;
+  }
+  .btn-accent {
+    background: var(--color-brand-600);
+    color: #fff;
+  }
+  .btn-accent:hover:not(:disabled) {
+    background: var(--color-brand-700);
+  }
+  .btn-outline {
+    background: #fff;
+    border: 1px solid var(--color-line);
+    color: var(--color-ink);
+  }
+  .btn-outline:hover:not(:disabled) {
+    border-color: #c9d2dc;
+    background: #f8fafc;
+  }
+  .btn-ghost {
+    color: var(--color-ink-soft);
+  }
+  .btn-ghost:hover:not(:disabled) {
+    background: rgb(14 27 44 / 0.05);
+    color: var(--color-ink);
+  }
+  .btn-danger-ghost {
+    color: #b42318;
+  }
+  .btn-danger-ghost:hover:not(:disabled) {
+    background: #fef3f2;
+  }
+  .btn-sm {
+    height: 1.875rem;
+    padding: 0 0.625rem;
+    font-size: 0.75rem;
+  }
+
+  .field {
+    width: 100%;
+    height: 2.25rem;
+    padding: 0 0.625rem;
+    border: 1px solid var(--color-line);
+    border-radius: 0.375rem;
+    background: #fff;
+    font-size: 0.875rem;
+    color: var(--color-ink);
+    transition: border-color 0.15s;
+  }
+  .field::placeholder {
+    color: #a3afbd;
+  }
+  .field:hover {
+    border-color: #c9d2dc;
+  }
+  .field:focus {
+    border-color: var(--color-brand-500);
+    outline: none;
+  }
+  textarea.field {
+    height: auto;
+    padding: 0.5rem 0.625rem;
+    line-height: 1.7;
+  }
+
+  .label {
+    display: block;
+    font-size: 0.6875rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: #6b7a8c;
+  }
+
+  /* 書類の章見出し（01 サマリー など） */
+  .doc-heading {
+    display: flex;
+    align-items: baseline;
+    gap: 0.75rem;
+    padding-bottom: 0.75rem;
+    border-bottom: 1px solid var(--color-ink);
+  }
+  .doc-heading .doc-no {
+    font-family: var(--font-display);
+    font-size: 0.75rem;
+    font-weight: 800;
+    color: var(--color-brand-600);
+    letter-spacing: 0.08em;
+  }
+  .doc-heading h2 {
+    font-size: 1.125rem;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+  }
 }
 
 @media print {
   @page {
+    size: A4;
     margin: 12mm;
   }
 
@@ -15,28 +185,20 @@
     -webkit-print-color-adjust: exact;
   }
 
-  /* 「セクションごとに改ページする」がONのとき、print-section の付いたセクションを
-     新しいページから始める。付いていないセクションは直前のセクションと同じページに続く
-     （全体実績＋ファネル分析、還元率別＋要員別診断、の2組をそれぞれ1ページにまとめている）。
-     OFFのときはこの指定自体が効かないため、全体が前ページの残りから続けて流れる。 */
+  body {
+    background: #fff;
+  }
+
+  /* 「セクションごとに改ページする」がONのとき、print-section の付いたセクションを新しいページから始める */
   .section-per-page .print-section {
     break-before: page;
-  }
-
-  /* 4象限サマリーはgridで並んでいる。grid itemへのbreak-beforeはブラウザによって効かないため、
-     セクション区切りONのときだけ印刷時にblockレイアウトへ切り替える。 */
-  .section-per-page .print-quadrants {
-    display: block;
-  }
-
-  .section-per-page .print-quadrants > * + * {
-    margin-top: 0;
   }
 
   /* 見出しだけが用紙の最下部に取り残されるのを防ぐ */
   h1,
   h2,
-  h3 {
+  h3,
+  .doc-heading {
     break-after: avoid;
   }
 
@@ -44,12 +206,5 @@
   p {
     orphans: 3;
     widows: 3;
-  }
-
-  /* 要員別詳細データの表は列数が多いため、印刷時は余白・文字サイズを詰めて用紙幅に収める */
-  .member-detail-table th,
-  .member-detail-table td {
-    padding: 6px 8px !important;
-    font-size: 10px !important;
   }
 }

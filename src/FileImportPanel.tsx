@@ -79,7 +79,7 @@ const FileImportPanel: React.FC<FileImportPanelProps> = ({ onImported }) => {
                 key={name}
                 type="button"
                 onClick={() => void handleSelectSheet(name)}
-                className="w-full text-left px-4 py-2 rounded-lg border border-slate-200 hover:border-slate-400 hover:bg-slate-50 text-sm font-medium text-slate-700"
+                className="btn btn-outline w-full justify-start"
               >
                 {name}
               </button>
@@ -88,7 +88,7 @@ const FileImportPanel: React.FC<FileImportPanelProps> = ({ onImported }) => {
           <button
             type="button"
             onClick={() => setPendingSheets(null)}
-            className="text-xs font-semibold text-slate-400 hover:text-slate-600 underline"
+            className="btn btn-ghost btn-sm"
           >
             キャンセル
           </button>
@@ -105,14 +105,20 @@ const FileImportPanel: React.FC<FileImportPanelProps> = ({ onImported }) => {
             setIsDragOver(false);
           }}
           onDrop={handleDrop}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              fileInputRef.current?.click();
+            }
+          }}
           role="button"
           tabIndex={0}
-          className={`flex flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed p-6 cursor-pointer transition-colors ${
-            isDragOver ? 'border-slate-900 bg-slate-50' : 'border-slate-200 hover:border-slate-300 hover:bg-slate-50/50'
+          className={`flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed p-6 transition-colors ${
+            isDragOver ? 'border-brand-500 bg-brand-50' : 'border-line hover:border-brand-200 hover:bg-brand-50/40'
           }`}
         >
-          <p className="text-sm font-semibold text-slate-700">CSV/Excelファイルをここにドラッグ&ドロップ</p>
-          <p className="text-xs text-slate-400">またはクリックして選択（読み取った内容が入力欄に入ります）</p>
+          <p className="text-sm font-bold">CSV/Excelファイルをここにドラッグ&ドロップ</p>
+          <p className="text-xs text-slate-500">またはクリックして選択。読み取った内容が下の入力欄に入るので、確認してから作成できます。</p>
           <input
             ref={fileInputRef}
             type="file"
@@ -123,7 +129,7 @@ const FileImportPanel: React.FC<FileImportPanelProps> = ({ onImported }) => {
         </div>
       )}
       {errors.length > 0 && (
-        <div className="p-3 rounded-lg bg-red-50 border border-red-100 text-xs text-red-700 space-y-1">
+        <div className="space-y-1 rounded-md bg-red-50 p-3 text-xs text-red-800">
           <p className="font-semibold">読み込みで問題がありました：</p>
           {errors.map((err) => (
             <p key={err}>・{err}</p>

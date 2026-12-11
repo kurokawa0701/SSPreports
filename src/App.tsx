@@ -15,6 +15,8 @@ interface Session {
   startInEditMode: boolean;
   /** サンプルは試し用なので保存しない */
   saveEnabled: boolean;
+  /** 同じ企業の1つ前のレポート（前回比の表示用） */
+  previous: { period: string; data: ReportSummaryData } | null;
 }
 
 const LAST_COMPANY_KEY = 'ssp-last-company-v1';
@@ -60,20 +62,26 @@ function App() {
     saveLastCompany(id);
   };
 
-  const handleOpenReport = (report: SavedReport, startInEditMode: boolean) => {
+  const handleOpenReport = (report: SavedReport, startInEditMode: boolean, previous: SavedReport | null) => {
     begin(report.id, report.updatedAt);
-    setSession({ key: Date.now(), data: report.data, startInEditMode, saveEnabled: true });
+    setSession({
+      key: Date.now(),
+      data: report.data,
+      startInEditMode,
+      saveEnabled: true,
+      previous: previous ? { period: previous.data.period, data: previous.data } : null,
+    });
   };
 
   const handleOpenSample = () => {
     detach();
-    setSession({ key: Date.now(), data: sampleReportData, startInEditMode: false, saveEnabled: false });
+    setSession({ key: Date.now(), data: sampleReportData, startInEditMode: false, saveEnabled: false, previous: null });
   };
 
   const handleResumeDraft = () => {
     if (!draft) return;
     begin(draft.reportId ?? null, draft.baseUpdatedAt ?? null);
-    setSession({ key: Date.now(), data: draft.data, startInEditMode: draft.isEditing, saveEnabled: true });
+    setSession({ key: Date.now(), data: draft.data, startInEditMode: draft.isEditing, saveEnabled: true, previous: null });
     // 控えの内容をそのままサーバーへ保存し直す
     handleChange(draft.data, draft.isEditing);
     setDraft(null);
@@ -116,8 +124,7 @@ function App() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-100 py-8 print:bg-white print:py-0">
-      <PerformanceReport
+    <PerformanceReport
         key={session.key}
         data={session.data}
         startInEditMode={session.startInEditMode}
@@ -125,8 +132,9 @@ function App() {
         onDataChange={session.saveEnabled ? handleChange : undefined}
         onResetToSample={detach}
         saveStatus={session.saveEnabled ? autosave.status : undefined}
+        previous={session.previous}
+        isSample={!session.saveEnabled}
       />
-    </div>
   );
 }
 

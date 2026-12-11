@@ -1,64 +1,55 @@
 // PerformanceReport.tsx
+// レポート画面。上部の操作バー（戻る・保存状態・還元率・編集・PDF）と、
+// 顧客に提出する「書類」本体（表紙／サマリー／ファネル／傾向と対策／要員別詳細／全体診断）からなる。
+// 書類部分は画面でも印刷（PDF）でも同じ見た目になるよう、紙面を模したレイアウトにしている。
 import { useEffect, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 // レポート作成元（自社）のロゴ。顧客企業によらず、どのレポートでも同じロゴを表示する。
 import providerLogoUrl from './assets/neighbor-engineers-logo.png';
-import type { ChangeEvent, DragEvent } from 'react';
-import type {
-  Diagnosis,
-  MemberCalculation,
-  MemberData,
-  ProfitScenario,
-  ReportSummaryData,
-  ReturnRateOption,
-} from './types';
+import type { Diagnosis, MemberCalculation, MemberData, ProfitScenario, ReportSummaryData } from './types';
 import {
   INTERVIEW_RATE_LOW_THRESHOLD,
   OFFER_RATE_GOOD_THRESHOLD,
   buildActionPlan,
-  buildOverallTrends,
   buildAutoHeadline,
   buildOverallDiagnosisSummary,
+  buildOverallTrends,
   diagnoseMember,
   evaluateAbove,
   getMemberActionText,
   groupDiagnoses,
-  toneBadgeClasses,
-  toneCardClasses,
 } from './diagnostics';
 import { getSalesPeriodInfo, parseReportPeriod } from './salesPeriod';
 import type { CsvImportResult } from './csv';
-import type { PreparedImport } from './fileImport';
-import { ACCEPTED_FILE_EXTENSIONS, ACCEPTED_FILE_MIME_TYPES, prepareImport, readMembers } from './fileImport';
+import FileImportPanel from './FileImportPanel';
 import { sampleReportData } from './sampleData';
-import { formatSavedAt } from './draftStorage';
 import type { SaveStatus } from './useReportAutosave';
+import { AppHeader, Delta, Icon, SaveIndicator, SegmentedControl, Tag } from './ui';
+import { toneDotClass } from './tone';
 
-// プロップスの定義
 interface PerformanceReportProps {
   data?: ReportSummaryData;
-  // アップロード画面から遷移した直後は、顧客名などの未入力項目を埋めてもらうため
-  // 編集モードで開始する
+  // 作成直後など、未入力項目を埋めてもらうため編集モードで開始する
   startInEditMode?: boolean;
-  // 指定するとヘッダーに「最初の画面に戻る」ボタンが表示され、初期画面に戻れる
+  // 指定すると操作バーに「戻る」ボタンが表示され、最初の画面に戻れる
   onBackToUpload?: () => void;
   // 内容が変わるたびに呼ばれる（自動保存用）。サンプルデータを開いただけの状態では呼ばれない
   onDataChange?: (data: ReportSummaryData, isEditing: boolean) => void;
   // 「サンプルデータに戻す」を押したときに呼ばれる（開いていたレポートを上書きしないよう紐づけを外す）
   onResetToSample?: () => void;
-  // 自動保存の状態（ヘッダーに表示する）
+  // 自動保存の状態（操作バーに表示する）
   saveStatus?: SaveStatus;
+  // 同じ企業の1つ前のレポート。あれば主要な数字に前回比を出す
+  previous?: { period: string; data: ReportSummaryData } | null;
+  // サンプルデータを表示しているか（保存されない旨を表示する）
+  isSample?: boolean;
 }
 
-const RETURN_RATE_OPTIONS: ReturnRateOption[] = [
-  { rateLabel: '60%還元', returnRate: 0.6 },
-  { rateLabel: '70%還元', returnRate: 0.7 },
-  { rateLabel: '80%還元', returnRate: 0.8 },
-];
+const RETURN_RATE_OPTIONS = [0.6, 0.7, 0.8];
 
 // 費用対効果シミュレーションで使う固定の基準額（35万円換算）。
 // 元のExcelレポート（SSPレポートテンプレート）の計算方法に合わせている。
 const COST_EFFECTIVENESS_BASELINE = 350000;
-
 
 /**
  * 表紙に出す宛名を組み立てる。
@@ -83,7 +74,78 @@ function createEmptyMember(index: number): MemberData {
   };
 }
 
-// コンポーネント本体
+// 売上として計上できるのはオファーを獲得した分だけ。オファー0件の要員に単価が入っていても
+// 売上・実質粗利には乗せない（提案しただけでは売上は発生しないため）。
+const wonUnitPrice = (m: MemberData) => (m.offers > 0 ? m.unitPrice : 0);
+
+/** 合計値（今回・前回の両方で同じ計算をするために切り出している） */
+function summarize(members: MemberData[], returnRate: number) {
+  const revenue = members.reduce((sum, m) => sum + wonUnitPrice(m), 0);
+  const supportFee = members.reduce((sum, m) => sum + m.supportFee, 0);
+  const proposals = members.reduce((sum, m) => sum + m.proposals, 0);
+  const interviews = members.reduce((sum, m) => sum + m.interviews, 0);
+  const offers = members.reduce((sum, m) => sum + m.offers, 0);
+  // オファーを獲得した要員数。平均単価はこの人数を母数にする。
+  // 稼働要員数（＝営業した全員）で割ると、オファーが出ていない要員の分だけ薄まり、
+  // 実際に獲得できた単価の水準より大幅に低い金額が出てしまうため。
+  const offerMembers = members.filter((m) => m.offers > 0).length;
+  return {
+    revenue,
+    supportFee,
+    proposals,
+    interviews,
+    offers,
+    offerMembers,
+    memberCount: members.length,
+    averageWon: offerMembers > 0 ? Math.round(revenue / offerMembers) : 0,
+    grossProfit: revenue * (1 - returnRate) - supportFee,
+    interviewRate: proposals > 0 ? interviews / proposals : 0,
+    offerRate: interviews > 0 ? offers / interviews : 0,
+  };
+}
+
+const yen = (amount: number) =>
+  new Intl.NumberFormat('ja-JP', { style: 'currency', currency: 'JPY', maximumFractionDigits: 0 }).format(amount);
+
+const rate = (numerator: number, denominator: number) =>
+  denominator === 0 ? '0.0%' : `${((numerator / denominator) * 100).toFixed(1)}%`;
+
+/** 書類の章（01 サマリー など） */
+function DocSection({
+  no,
+  title,
+  action,
+  className = '',
+  children,
+}: {
+  no: string;
+  title: string;
+  action?: ReactNode;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <section className={`mt-14 print:mt-8 ${className}`}>
+      <div className="doc-heading">
+        <span className="doc-no">{no}</span>
+        <h2>{title}</h2>
+        {action && <div className="ml-auto print:hidden">{action}</div>}
+      </div>
+      <div className="mt-6 print:mt-4">{children}</div>
+    </section>
+  );
+}
+
+/** 「自動生成に戻す」リンク */
+function ResetToAuto({ onClick }: { onClick: () => void }) {
+  return (
+    <button type="button" onClick={onClick} className="btn btn-ghost btn-sm text-brand-700 print:hidden">
+      <Icon name="sparkle" size={13} />
+      自動生成に戻す
+    </button>
+  );
+}
+
 const PerformanceReport: React.FC<PerformanceReportProps> = ({
   data: initialData,
   startInEditMode = false,
@@ -91,19 +153,19 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
   onDataChange,
   onResetToSample,
   saveStatus,
+  previous,
+  isSample,
 }) => {
   const [data, setData] = useState<ReportSummaryData>(() => initialData ?? sampleReportData);
   const [isEditing, setIsEditing] = useState(startInEditMode);
   const [selectedReturnRate, setSelectedReturnRate] = useState(0.7);
   const [importErrors, setImportErrors] = useState<string[]>([]);
-  const [isDragOver, setIsDragOver] = useState(false);
-  const [pendingSheets, setPendingSheets] = useState<Extract<PreparedImport, { kind: 'excel-multi' }> | null>(null);
+  const [showImport, setShowImport] = useState(false);
   const [copied, setCopied] = useState(false);
   // 印刷/PDF出力時に、主要セクションをそれぞれ新しいページから始めるかどうか。
   // 紙に印刷して配布する場合はセクションが混ざらない方が読みやすく、
   // メールでPDFを送るだけの場合はページ数を抑えたい、という二つの使い方があるため切り替え可能にしている。
   const [sectionPerPage, setSectionPerPage] = useState(true);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const copyResetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // 自動保存：内容が変わるたびに親（App）へ知らせ、保存サーバーとブラウザの控えに保存してもらう。
@@ -119,134 +181,74 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
     onDataChangeRef.current?.(data, isEditing);
   }, [data, isEditing]);
 
+  // 印刷（Ctrl+P）時のファイル名の初期値になるよう、タブのタイトルを顧客名・期間にしておく
+  useEffect(() => {
+    const original = document.title;
+    const parts = [data.clientName.trim(), data.period.trim(), 'SSPレポート'].filter(Boolean);
+    document.title = parts.join('_');
+    return () => {
+      document.title = original;
+    };
+  }, [data.clientName, data.period]);
+
   // レポート期間の自由入力から開始日・終了日を推定する。
   // 要員の営業開始日／終了日と突き合わせて「通期で営業できたのか」を判定するために使う。
   const reportPeriodRange = useMemo(() => parseReportPeriod(data.period), [data.period]);
 
   // --- 自動計算ロジック ---
   const calculatedData = useMemo(() => {
-    // 売上として計上できるのはオファーを獲得した分だけ。オファー0件の要員に単価が入っていても
-    // 売上・実質粗利には乗せない（提案しただけでは売上は発生しないため）。
-    const wonUnitPrice = (m: MemberData) => (m.offers > 0 ? m.unitPrice : 0);
-    const totalUnitPrices = data.members.reduce((sum, m) => sum + wonUnitPrice(m), 0);
-    const totalOffers = data.members.reduce((sum, m) => sum + m.offers, 0);
-    const totalInterviews = data.members.reduce((sum, m) => sum + m.interviews, 0);
-    const totalProposals = data.members.reduce((sum, m) => sum + m.proposals, 0);
-    const totalSupportFee = data.members.reduce((sum, m) => sum + m.supportFee, 0);
-
-    // オファーを獲得した要員数。平均単価はこの人数を母数にする。
-    // 稼働要員数（＝営業した全員）で割ると、オファーが出ていない要員の分だけ薄まり、
-    // 実際に獲得できた単価の水準より大幅に低い金額が出てしまうため。
-    const offerMemberCount = data.members.filter((m) => m.offers > 0).length;
-    const averageWonUnitPrice = offerMemberCount > 0 ? Math.round(totalUnitPrices / offerMemberCount) : 0;
+    const totals = summarize(data.members, selectedReturnRate);
 
     // 実質粗利・費用対効果シミュレーション (60%, 70%, 80% 還元の3パターン比較)
     // 実質粗利 = 売上単価の合計 × (1 - 還元率) - 支援費の合計
     // 費用対効果 = 実質粗利 ÷ 固定費用基準額（35万円換算）× 100
-    // ※35万円は元のExcelレポート（SSPレポートテンプレート）の計算方法に合わせた固定の基準値
     // ※支援費は還元率に関わらず一定のコストのため、どのシナリオでも同額を控除する
-    const RETURN_RATE_SCENARIOS = [0.6, 0.7, 0.8];
-    const profitData: ProfitScenario[] = RETURN_RATE_SCENARIOS.map((rate) => {
-      const grossProfit = totalUnitPrices * (1 - rate) - totalSupportFee;
-      const costEffectiveness = (grossProfit / COST_EFFECTIVENESS_BASELINE) * 100;
-      return {
-        returnRate: rate * 100,
-        grossProfit,
-        costEffectiveness,
-      };
+    const profitData: ProfitScenario[] = RETURN_RATE_OPTIONS.map((r) => {
+      const grossProfit = totals.revenue * (1 - r) - totals.supportFee;
+      return { returnRate: r * 100, grossProfit, costEffectiveness: (grossProfit / COST_EFFECTIVENESS_BASELINE) * 100 };
     });
 
     // 要員個別の診断はチーム平均の面談移行率に対する相対評価で行う（固定%だと、チーム全体の水準が
     // 低い/高い時期に全員が同じ診断に一律で分類されてしまうため）
-    const teamInterviewRateForDiagnosis = totalProposals > 0 ? totalInterviews / totalProposals : 0;
-
-    // 各要員の還元率・原価・実質粗利・診断 (還元率はUIで選択可能)
-    // 実質粗利 = 売上単価 - 還元額（売上単価×還元率） - 支援費
     const memberCalculations: MemberCalculation[] = data.members.map((m) => {
-      const grossProfit = wonUnitPrice(m) * (1 - selectedReturnRate) - m.supportFee;
-      const autoDiagnosis = diagnoseMember(m, {
-        teamInterviewRate: teamInterviewRateForDiagnosis,
-        reportPeriod: reportPeriodRange,
-      });
-      // 診断コメントはdiagnosisNoteで上書き可能（要員ごとに編集して送付できるようにするため）。
-      // ラベル・トーン（分類）は自動診断のまま維持し、文章のみ差し替える。
-      const diagnosis: Diagnosis = m.diagnosisNote?.trim()
-        ? { ...autoDiagnosis, comment: m.diagnosisNote }
-        : autoDiagnosis;
+      const autoDiagnosis = diagnoseMember(m, { teamInterviewRate: totals.interviewRate, reportPeriod: reportPeriodRange });
+      // 診断コメントはdiagnosisNoteで上書き可能。ラベル・トーン（分類）は自動診断のまま維持し、文章のみ差し替える。
+      const diagnosis: Diagnosis = m.diagnosisNote?.trim() ? { ...autoDiagnosis, comment: m.diagnosisNote } : autoDiagnosis;
       return {
         ...m,
         salesPeriod: getSalesPeriodInfo(m, reportPeriodRange),
         returnRate: selectedReturnRate * 100,
         baseCost: wonUnitPrice(m) * selectedReturnRate,
-        grossProfit,
+        grossProfit: wonUnitPrice(m) * (1 - selectedReturnRate) - m.supportFee,
         diagnosis,
         autoDiagnosisComment: autoDiagnosis.comment,
       };
     });
 
-    const diagnosisGroups = groupDiagnoses(
-      memberCalculations.map((m) => ({ name: m.name, diagnosis: m.diagnosis }))
-    );
-
-    const actionPlan = buildActionPlan(diagnosisGroups);
-    const overallTrends = buildOverallTrends(
-      { totalProposals, totalInterviews, totalOffers },
-      diagnosisGroups,
-      offerMemberCount
-    );
-
-    // ファネル分析の面談移行率・オファー獲得率としきい値による良否判定
-    const interviewRate = totalProposals > 0 ? totalInterviews / totalProposals : 0;
-    const offerRate = totalInterviews > 0 ? totalOffers / totalInterviews : 0;
-    const interviewEvaluation = evaluateAbove(
-      interviewRate,
-      INTERVIEW_RATE_LOW_THRESHOLD,
-      '非常に高い水準',
-      '改善の余地あり'
-    );
-    const offerEvaluation = evaluateAbove(offerRate, OFFER_RATE_GOOD_THRESHOLD, '良好な水準', '重要課題');
-
-    // 選択中の還元率における実質粗利（全体実績カードのKPI用）
-    const selectedGrossProfit = totalUnitPrices * (1 - selectedReturnRate) - totalSupportFee;
-
-    // ファネルのバー幅（提案数を100%とした割合）
-    const interviewBarWidth = totalProposals > 0 ? Math.min(100, (totalInterviews / totalProposals) * 100) : 0;
-    const offerBarWidth = totalProposals > 0 ? Math.min(100, (totalOffers / totalProposals) * 100) : 0;
+    const diagnosisGroups = groupDiagnoses(memberCalculations.map((m) => ({ name: m.name, diagnosis: m.diagnosis })));
+    const counts = { totalProposals: totals.proposals, totalInterviews: totals.interviews, totalOffers: totals.offers };
 
     return {
-      totalUnitPrices,
-      totalOffers,
-      totalInterviews,
-      totalProposals,
-      totalSupportFee,
-      offerMemberCount,
-      averageWonUnitPrice,
+      totals,
       profitData,
       memberCalculations,
       diagnosisGroups,
-      actionPlan,
-      overallTrends,
-      interviewRate,
-      offerRate,
-      interviewEvaluation,
-      offerEvaluation,
-      selectedGrossProfit,
-      interviewBarWidth,
-      offerBarWidth,
+      actionPlan: buildActionPlan(diagnosisGroups),
+      overallTrends: buildOverallTrends(counts, diagnosisGroups, totals.offerMembers),
+      autoHeadline: buildAutoHeadline(counts),
+      autoDiagnosisSummaryText: buildOverallDiagnosisSummary(counts, diagnosisGroups),
+      interviewEvaluation: evaluateAbove(totals.interviewRate, INTERVIEW_RATE_LOW_THRESHOLD, '非常に高い水準', '改善の余地あり'),
+      offerEvaluation: evaluateAbove(totals.offerRate, OFFER_RATE_GOOD_THRESHOLD, '良好な水準', '重要課題'),
     };
   }, [data.members, selectedReturnRate, reportPeriodRange]);
 
-  // 要約欄が未入力のときに表示する自動生成テキスト（実績から都度計算）
-  const autoHeadline = useMemo(
-    () =>
-      buildAutoHeadline({
-        totalProposals: calculatedData.totalProposals,
-        totalInterviews: calculatedData.totalInterviews,
-        totalOffers: calculatedData.totalOffers,
-      }),
-    [calculatedData.totalProposals, calculatedData.totalInterviews, calculatedData.totalOffers]
+  const prev = useMemo(
+    () => (previous ? summarize(previous.data.members, selectedReturnRate) : null),
+    [previous, selectedReturnRate]
   );
-  const displayedHeadline = data.headline.trim() ? data.headline : autoHeadline;
+
+  const { totals } = calculatedData;
+  const displayedHeadline = data.headline.trim() ? data.headline : calculatedData.autoHeadline;
 
   // 「今後の対策」は actionPlanText に「1項目＝1行」で保持している。
   // 表示側は空行を除外するが、編集側は空行もそのまま項目として扱う
@@ -255,6 +257,17 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
     ? data.actionPlanText.split('\n').map((s) => s.trim()).filter(Boolean)
     : calculatedData.actionPlan;
   const actionPlanEditItems = data.actionPlanText ? data.actionPlanText.split('\n') : calculatedData.actionPlan;
+
+  const displayedDiagnosisSummaryText = data.diagnosisSummaryText?.trim()
+    ? data.diagnosisSummaryText
+    : calculatedData.autoDiagnosisSummaryText;
+
+  // --- 編集ハンドラ ---
+  const updateHeaderField = (
+    patch: Partial<Pick<ReportSummaryData, 'clientName' | 'period' | 'headline' | 'actionPlanText' | 'diagnosisSummaryText' | 'providerName'>>
+  ) => {
+    setData((p) => ({ ...p, ...patch }));
+  };
 
   // 項目単位の編集（1つの巨大なテキストエリアだと、どこが1項目なのか分からず編集しづらいため）。
   // 全項目が空になった場合は自動生成に戻す。
@@ -265,124 +278,31 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
   };
   const updateActionPlanItem = (index: number, value: string) =>
     writeActionPlanItems(actionPlanEditItems.map((s, i) => (i === index ? value : s)));
-  const removeActionPlanItem = (index: number) =>
-    writeActionPlanItems(actionPlanEditItems.filter((_, i) => i !== index));
+  const removeActionPlanItem = (index: number) => writeActionPlanItems(actionPlanEditItems.filter((_, i) => i !== index));
   const addActionPlanItem = () => writeActionPlanItems([...actionPlanEditItems, '']);
 
-  // 「全体診断（コピペ用）」の自動生成テキスト。要員別診断カードと内容が重複しないよう、
-  // 個々のコメントを列挙するのではなく、実績サマリー・診断内訳・今後の対策に絞った総括文にしている。
-  const autoDiagnosisSummaryText = buildOverallDiagnosisSummary(
-    {
-      totalProposals: calculatedData.totalProposals,
-      totalInterviews: calculatedData.totalInterviews,
-      totalOffers: calculatedData.totalOffers,
-    },
-    calculatedData.diagnosisGroups
-  );
-  const displayedDiagnosisSummaryText = data.diagnosisSummaryText?.trim()
-    ? data.diagnosisSummaryText
-    : autoDiagnosisSummaryText;
-
-  // --- ヘルパー関数 ---
-  const formatCurrency = (amount: number) =>
-    new Intl.NumberFormat('ja-JP', { style: 'currency', currency: 'JPY', maximumFractionDigits: 0 }).format(
-      amount
-    );
-
-  const calculateRate = (numerator: number, denominator: number) => {
-    if (denominator === 0) return '0.0%';
-    return `${((numerator / denominator) * 100).toFixed(1)}%`;
-  };
-
-  // --- 編集ハンドラ ---
-  const updateHeaderField = (
-    patch: Partial<
-      Pick<
-        ReportSummaryData,
-        'clientName' | 'period' | 'headline' | 'actionPlanText' | 'diagnosisSummaryText' | 'providerName'
-      >
-    >
-  ) => {
-    setData((prev) => ({ ...prev, ...patch }));
-  };
-
   const updateMember = (id: string, patch: Partial<MemberData>) => {
-    setData((prev) => ({
-      ...prev,
-      members: prev.members.map((m) => (m.id === id ? { ...m, ...patch } : m)),
-    }));
+    setData((p) => ({ ...p, members: p.members.map((m) => (m.id === id ? { ...m, ...patch } : m)) }));
   };
-
   const removeMember = (id: string) => {
-    setData((prev) => ({ ...prev, members: prev.members.filter((m) => m.id !== id) }));
+    const m = data.members.find((x) => x.id === id);
+    if (!window.confirm(`「${m?.name || 'この要員'}」をレポートから削除しますか？`)) return;
+    setData((p) => ({ ...p, members: p.members.filter((x) => x.id !== id) }));
   };
-
   const addMember = () => {
-    setData((prev) => ({ ...prev, members: [...prev.members, createEmptyMember(prev.members.length + 1)] }));
+    setData((p) => ({ ...p, members: [...p.members, createEmptyMember(p.members.length + 1)] }));
   };
 
   const applyImportResult = (result: CsvImportResult) => {
     setImportErrors(result.errors);
-    if (result.members.length > 0) {
-      setData((prev) => ({
-        ...prev,
-        members: result.members,
-        // すでに入力済みの顧客名・期間は上書きしない
-        clientName: prev.clientName.trim() ? prev.clientName : (result.clientName ?? prev.clientName),
-        period: prev.period.trim() ? prev.period : (result.period ?? prev.period),
-      }));
-    }
-  };
-
-  // 例外を握りつぶすと「読み込んでも数字が変わらない」状態になり原因が追えないため、
-  // 必ずエラー表示に変換する。
-  const processImportFile = async (file: File) => {
-    setImportErrors([]);
-    try {
-      const prepared = await prepareImport(file);
-      if (prepared.kind === 'excel-multi') {
-        setPendingSheets(prepared);
-        return;
-      }
-      applyImportResult(await readMembers(prepared));
-    } catch (e) {
-      setImportErrors([`ファイルの読み込み中にエラーが発生しました：${e instanceof Error ? e.message : String(e)}`]);
-    }
-  };
-
-  const handleSelectSheet = async (sheetName: string) => {
-    if (!pendingSheets) return;
-    try {
-      const result = await readMembers(pendingSheets, sheetName);
-      setPendingSheets(null);
-      applyImportResult(result);
-    } catch (e) {
-      setPendingSheets(null);
-      setImportErrors([`シート「${sheetName}」の読み込み中にエラーが発生しました：${e instanceof Error ? e.message : String(e)}`]);
-    }
-  };
-
-  const handleCsvChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) void processImportFile(file);
-    e.target.value = '';
-  };
-
-  const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    setIsDragOver(true);
-  };
-
-  const handleDragLeave = (e: DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    setIsDragOver(false);
-  };
-
-  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    setIsDragOver(false);
-    const file = e.dataTransfer.files?.[0];
-    if (file) void processImportFile(file);
+    setShowImport(false);
+    setData((p) => ({
+      ...p,
+      members: result.members,
+      // すでに入力済みの顧客名・期間は上書きしない
+      clientName: p.clientName.trim() ? p.clientName : (result.clientName ?? p.clientName),
+      period: p.period.trim() ? p.period : (result.period ?? p.period),
+    }));
   };
 
   const handleReset = () => {
@@ -393,20 +313,14 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
   };
 
   const handleCopyDiagnosis = async () => {
-    const text = displayedDiagnosisSummaryText;
-    const showCopied = () => {
-      setCopied(true);
-      if (copyResetTimer.current) clearTimeout(copyResetTimer.current);
-      copyResetTimer.current = setTimeout(() => setCopied(false), 1800);
-    };
     try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text);
-      }
-      showCopied();
+      await navigator.clipboard?.writeText(displayedDiagnosisSummaryText);
     } catch {
-      showCopied();
+      // クリップボードが使えない環境でも、文章は画面上で選択してコピーできる
     }
+    setCopied(true);
+    if (copyResetTimer.current) clearTimeout(copyResetTimer.current);
+    copyResetTimer.current = setTimeout(() => setCopied(false), 1800);
   };
 
   const handleDownloadPdf = () => {
@@ -414,7 +328,6 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
     // 印刷前に必ず編集モードを終了し、整形済みの表示に切り替えてから印刷する。
     if (isEditing) {
       setIsEditing(false);
-      // setIsEditingの反映（再描画）を待ってから印刷ダイアログを開く
       requestAnimationFrame(() => requestAnimationFrame(() => window.print()));
     } else {
       window.print();
@@ -422,950 +335,795 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
   };
 
   const hasMembers = calculatedData.memberCalculations.length > 0;
+  const returnRateLabel = `${Math.round(selectedReturnRate * 100)}%還元`;
+  const issuedAt = new Date().toLocaleDateString('ja-JP', { year: 'numeric', month: 'long', day: 'numeric' });
+
+  const numInput = 'field num h-8 px-2 text-right';
 
   return (
-    <div
-      className={`max-w-[1200px] mx-auto p-6 bg-white shadow-lg rounded-xl space-y-8 font-sans text-slate-900 border border-slate-100 print:shadow-none print:border-0 print:rounded-none print:max-w-none print:p-0 print:space-y-4 ${
-        sectionPerPage ? 'section-per-page' : ''
-      }`}
-    >
-      {/* 表紙（PDF/印刷時のみ表示。社外提出を想定した1枚目） */}
-      <div className="hidden print:flex print:flex-col print:items-center print:justify-center print:text-center print:min-h-[240mm] print:break-after-page">
-        <img
-          src={providerLogoUrl}
-          alt="Neighbor Engineers"
-          className="w-44 h-auto mb-10"
-        />
-        <h1 className="text-3xl font-extrabold text-slate-900 mb-3">{formatClientName(data.clientName)}</h1>
-        <p className="text-base text-slate-500 mb-12">SSP（SES）レポート</p>
-        <div className="text-sm text-slate-500 space-y-2">
-          <p>対象期間：{data.period || '未設定'}</p>
-          {data.providerName?.trim() && <p>作成：{data.providerName}</p>}
+    <div className={`min-h-screen ${sectionPerPage ? 'section-per-page' : ''}`}>
+      {/* ---- 操作バー（印刷しない） ---- */}
+      <AppHeader
+        left={
+          <div className="flex min-w-0 items-center gap-3">
+            {onBackToUpload && (
+              <button type="button" onClick={onBackToUpload} className="btn btn-ghost btn-sm -ml-2">
+                <Icon name="arrowLeft" size={15} />
+                企業一覧
+              </button>
+            )}
+            <span className="h-5 w-px bg-line" />
+            <div className="min-w-0 leading-tight">
+              <p className="truncate text-[13px] font-bold">{data.clientName.trim() || '顧客名未設定'}</p>
+              <p className="num truncate text-[11px] text-slate-500">{data.period.trim() || '期間未設定'}</p>
+            </div>
+          </div>
+        }
+      >
+        <div className="hidden min-w-0 md:flex">
+          <SaveIndicator status={saveStatus} />
         </div>
-      </div>
+        <div className="hidden items-center gap-2 lg:flex">
+          <span className="text-[11px] font-bold text-slate-500">還元率</span>
+          <SegmentedControl
+            label="還元率"
+            value={selectedReturnRate}
+            onChange={setSelectedReturnRate}
+            options={RETURN_RATE_OPTIONS.map((r) => ({ value: r, label: `${r * 100}%` }))}
+          />
+        </div>
+        <span className="mx-1 hidden h-5 w-px bg-line lg:block" />
+        <button
+          type="button"
+          onClick={() => setIsEditing((v) => !v)}
+          className={`btn btn-sm ${isEditing ? 'btn-accent' : 'btn-outline'}`}
+        >
+          <Icon name={isEditing ? 'check' : 'edit'} size={14} />
+          {isEditing ? '編集を終える' : '編集する'}
+        </button>
+        <button type="button" onClick={handleDownloadPdf} className="btn btn-primary btn-sm">
+          <Icon name="printer" size={14} />
+          PDFで保存
+        </button>
+      </AppHeader>
 
-      {/* ヘッダー */}
-      <header className="border-b border-slate-100 pb-6 print:pb-3 print:border-slate-300">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <img
-              src={providerLogoUrl}
-              alt="Neighbor Engineers"
-              className="shrink-0 h-14 w-auto print:hidden"
-            />
-            <div className="min-w-0">
+      {/* ---- 案内帯（印刷しない） ---- */}
+      {(isEditing || isSample || importErrors.length > 0) && (
+        <div className="border-b border-line bg-white print:hidden">
+          <div className="mx-auto max-w-[1080px] space-y-3 px-5 py-3">
+            {isSample && !isEditing && (
+              <p className="flex items-center gap-2 text-xs text-slate-600">
+                <Icon name="sparkle" size={14} className="text-brand-600" />
+                サンプルデータを表示しています。編集しても保存されません。
+              </p>
+            )}
+            {isEditing && (
+              <div className="flex flex-wrap items-center gap-3">
+                <p className="flex flex-1 items-center gap-2 text-xs font-semibold text-brand-800">
+                  <Icon name="edit" size={14} />
+                  編集モード：書類上の文章や数字を直接書き換えられます。
+                  {onDataChange ? '変更は自動で保存されます。' : 'サンプルのため保存はされません。'}
+                </p>
+                <button type="button" onClick={() => setShowImport((v) => !v)} className="btn btn-outline btn-sm">
+                  <Icon name={showImport ? 'x' : 'upload'} size={14} />
+                  {showImport ? '閉じる' : 'CSV/Excelで要員を置き換える'}
+                </button>
+                {!onDataChange && (
+                  <button type="button" onClick={handleReset} className="btn btn-danger-ghost btn-sm">
+                    サンプルデータに戻す
+                  </button>
+                )}
+              </div>
+            )}
+            {isEditing && showImport && <FileImportPanel onImported={applyImportResult} />}
+            {importErrors.length > 0 && (
+              <div className="space-y-1 rounded-md bg-red-50 p-3 text-xs text-red-800">
+                <p className="font-bold">ファイル読み込みで一部の行をスキップしました：</p>
+                {importErrors.map((err) => (
+                  <p key={err}>・{err}</p>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      <div className="px-5 py-10 print:p-0">
+        <article className="mx-auto max-w-[1080px] rounded-xl border border-line bg-white px-6 py-10 md:px-10 xl:px-14 xl:py-14 shadow-[0_1px_2px_rgba(14,27,44,0.04),0_12px_32px_-16px_rgba(14,27,44,0.18)] print:max-w-none print:rounded-none print:border-0 print:p-0 print:shadow-none">
+          {/* ---- 表紙（印刷時のみ） ---- */}
+          <div className="relative hidden print:flex print:min-h-[268mm] print:break-after-page print:flex-col">
+            <div className="absolute inset-y-0 left-0 w-2 bg-brand-500" />
+            <div className="flex flex-1 flex-col pl-12">
+              <img src={providerLogoUrl} alt="Neighbor Engineers" className="mt-4 h-20 w-auto self-start" />
+              <div className="mt-[70mm]">
+                <p className="text-[12px] font-bold tracking-[0.3em] text-brand-700">SSP（SES）ACTIVITY REPORT</p>
+                <p className="mt-6 text-[34px] font-bold leading-tight">{formatClientName(data.clientName)}</p>
+                <p className="mt-4 text-lg font-medium text-ink-soft">SSP（SES）活動レポート</p>
+                <div className="mt-10 h-px w-24 bg-ink" />
+                <p className="num mt-6 text-base font-semibold">対象期間　{data.period || '未設定'}</p>
+              </div>
+              <div className="mt-auto space-y-1 pb-4 text-sm text-ink-soft">
+                {data.providerName?.trim() && <p className="font-bold text-ink">{data.providerName}</p>}
+                <p>発行日　{issuedAt}</p>
+              </div>
+            </div>
+          </div>
+
+          {/* ---- 書類の見出し ---- */}
+          <header className="flex items-start justify-between gap-10 border-b border-line pb-10 print:pb-6">
+            <div className="min-w-0 flex-1">
+              <p className="text-[11px] font-bold tracking-[0.25em] text-brand-700">SSP（SES）ACTIVITY REPORT</p>
               {isEditing ? (
                 <input
-                  className="text-sm font-medium text-slate-500 border border-slate-200 rounded px-2 py-1 w-64"
+                  aria-label="顧客名"
+                  className="field mt-3 h-12 max-w-xl text-2xl font-bold"
                   value={data.clientName}
+                  placeholder="顧客名"
                   onChange={(e) => updateHeaderField({ clientName: e.target.value })}
                 />
               ) : (
-                <p className="text-sm font-medium text-slate-500">{data.clientName}</p>
+                <h1 className="mt-3 text-[30px] font-bold leading-tight print:text-2xl">{formatClientName(data.clientName)}</h1>
               )}
-              <h1 className="text-2xl font-extrabold tracking-tight">SSP（SES）レポート</h1>
+              <dl className="mt-5 flex flex-wrap gap-x-10 gap-y-3 text-sm">
+                <div>
+                  <dt className="label">対象期間</dt>
+                  <dd className="mt-1 font-semibold">
+                    {isEditing ? (
+                      <input
+                        aria-label="対象期間"
+                        className="field num h-8 w-60"
+                        value={data.period}
+                        onChange={(e) => updateHeaderField({ period: e.target.value })}
+                      />
+                    ) : (
+                      <span className="num">{data.period || '未設定'}</span>
+                    )}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="label">対象要員</dt>
+                  <dd className="mt-1 font-semibold">
+                    <span className="num">{totals.memberCount}</span>名
+                  </dd>
+                </div>
+                <div>
+                  <dt className="label">作成</dt>
+                  <dd className="mt-1 font-semibold">
+                    {isEditing ? (
+                      <input
+                        aria-label="作成会社名"
+                        className="field h-8 w-56"
+                        placeholder="例）株式会社◯◯"
+                        value={data.providerName ?? ''}
+                        onChange={(e) => updateHeaderField({ providerName: e.target.value })}
+                      />
+                    ) : (
+                      data.providerName?.trim() || 'Neighbor Engineers'
+                    )}
+                  </dd>
+                </div>
+              </dl>
             </div>
-          </div>
-          <div className="flex items-center gap-2 print:hidden">
-            {saveStatus && saveStatus.state !== 'idle' && (
-              <span
-                className={`max-w-xs text-xs ${
-                  saveStatus.state === 'error' || saveStatus.state === 'conflict'
-                    ? 'text-red-600 font-semibold'
-                    : 'text-slate-400'
-                }`}
-                title="編集内容は自動で保存されます"
-              >
-                {saveStatus.state === 'saving' && '保存中…'}
-                {saveStatus.state === 'saved' && `保存済み ${formatSavedAt(saveStatus.at)}`}
-                {saveStatus.state === 'error' && `保存できませんでした（このブラウザには控えがあります）：${saveStatus.message}`}
-                {saveStatus.state === 'conflict' && saveStatus.message}
-              </span>
-            )}
-            {onBackToUpload && (
-              <button
-                type="button"
-                onClick={onBackToUpload}
-                className="px-3 py-1.5 text-sm font-semibold rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 transition-colors"
-              >
-                最初の画面に戻る
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setIsEditing((v) => !v)}
-              className={`px-3 py-1.5 text-sm font-semibold rounded-lg border transition-colors ${
-                isEditing
-                  ? 'bg-indigo-600 border-indigo-600 text-white hover:bg-indigo-500'
-                  : 'border-slate-200 text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              {isEditing ? '編集を終える' : 'データを編集'}
-            </button>
-          </div>
-        </div>
+            <img src={providerLogoUrl} alt="Neighbor Engineers" className="h-16 w-auto shrink-0 print:h-12" />
+          </header>
 
-        <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
-          {isEditing ? (
-            <>
-              <label className="flex items-center gap-1.5 text-xs text-slate-400 print:hidden">
-                作成会社名（表紙用）
-                <input
-                  className="text-sm font-medium rounded-full bg-white text-slate-600 border border-slate-200 px-3 py-1"
-                  placeholder="例）株式会社◯◯"
-                  value={data.providerName ?? ''}
-                  onChange={(e) => updateHeaderField({ providerName: e.target.value })}
-                />
-              </label>
-              <input
-                className="text-sm font-semibold rounded-full bg-slate-50 text-slate-600 border border-slate-200 px-3 py-1 text-right"
-                value={data.period}
-                onChange={(e) => updateHeaderField({ period: e.target.value })}
-              />
-            </>
-          ) : (
-            <p className="px-3 py-1 text-sm font-semibold rounded-full bg-slate-50 text-slate-600 border border-slate-100">
-              {data.period}
-            </p>
-          )}
-        </div>
-
-        <div className="mt-6 p-5 rounded-2xl bg-white border border-slate-100 shadow-sm flex gap-4 items-start">
-          <span className="shrink-0 w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M12 3l1.9 4.9L19 9.8l-4.1 3 1.5 5L12 15l-4.4 2.8 1.5-5L5 9.8l5.1-1.9z" />
-            </svg>
-          </span>
-          <div className="flex-1 min-w-0">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-bold text-indigo-600 tracking-wide">サマリー</span>
-              {isEditing && data.headline.trim() && (
-                <button
-                  type="button"
-                  onClick={() => updateHeaderField({ headline: '' })}
-                  className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 underline print:hidden"
-                >
-                  自動生成に戻す
-                </button>
-              )}
-            </div>
+          {/* ---- 01 サマリー ---- */}
+          <DocSection
+            no="01"
+            title="サマリー"
+            className="!mt-10"
+            action={isEditing && data.headline.trim() ? <ResetToAuto onClick={() => updateHeaderField({ headline: '' })} /> : undefined}
+          >
             {isEditing ? (
               <textarea
-                className="mt-2 block w-full rounded-lg border border-indigo-200 bg-indigo-50/40 p-3 text-sm leading-relaxed text-slate-900"
+                aria-label="サマリー"
+                className="field text-[15px]"
                 rows={3}
-                value={data.headline.trim() ? data.headline : autoHeadline}
+                value={data.headline.trim() ? data.headline : calculatedData.autoHeadline}
                 onChange={(e) => updateHeaderField({ headline: e.target.value })}
               />
             ) : (
-              <p className="text-slate-900 leading-relaxed font-medium mt-1">{displayedHeadline}</p>
+              <p className="border-l-[3px] border-brand-500 pl-5 text-[15px] font-medium leading-8">{displayedHeadline}</p>
             )}
-          </div>
-        </div>
 
-        {/* データ取り込みパネル。「PDFをダウンロード」からは編集モードを抜けてから印刷するため
-            通常は現れないが、編集中にブラウザのCtrl+Pで直接印刷された場合の保険として印刷対象から外す。 */}
-        {isEditing && (
-          <div className="mt-4 space-y-3 print:hidden">
-            {pendingSheets ? (
-              <div className="rounded-xl border border-slate-200 p-4 space-y-3">
-                <p className="text-sm font-semibold text-slate-700">
-                  複数のシートが見つかりました。読み込むシートを選んでください。
-                </p>
-                <div className="flex flex-wrap gap-2">
-                  {pendingSheets.sheetNames.map((name) => (
-                    <button
-                      key={name}
-                      type="button"
-                      onClick={() => void handleSelectSheet(name)}
-                      className="px-3 py-1.5 rounded-lg border border-slate-200 hover:border-slate-400 hover:bg-slate-50 text-sm font-medium text-slate-700 transition-colors"
-                    >
-                      {name}
-                    </button>
-                  ))}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setPendingSheets(null)}
-                  className="text-xs font-semibold text-slate-400 hover:text-slate-600 underline"
+            <div className="mt-8 grid grid-cols-2 border-y border-line md:grid-cols-4 print:grid-cols-4">
+              {[
+                {
+                  label: '売上獲得金額',
+                  note: 'オファー単価の合計',
+                  value: yen(totals.revenue),
+                  delta: <Delta current={totals.revenue} previous={prev?.revenue} kind="yen" />,
+                  strong: true,
+                },
+                {
+                  label: '実質粗利',
+                  note: `${returnRateLabel}・支援費控除後`,
+                  value: yen(totals.grossProfit),
+                  delta: <Delta current={totals.grossProfit} previous={prev?.grossProfit} kind="yen" />,
+                },
+                {
+                  label: 'オファー獲得',
+                  note: `${totals.memberCount}名中 ${totals.offerMembers}名`,
+                  value: (
+                    <>
+                      {totals.offers}
+                      <span className="ml-1 text-sm font-semibold text-slate-500">件</span>
+                    </>
+                  ),
+                  delta: <Delta current={totals.offers} previous={prev?.offers} kind="count" unit="件" />,
+                },
+                {
+                  label: '獲得平均単価',
+                  note: 'オファー獲得者の平均',
+                  value: yen(totals.averageWon),
+                  delta: <Delta current={totals.averageWon} previous={prev?.averageWon} kind="yen" />,
+                },
+              ].map((kpi, i) => (
+                <div
+                  key={kpi.label}
+                  className={`px-5 py-6 print:py-4 ${i > 0 ? 'md:border-l print:border-l' : ''} ${i % 2 === 1 ? 'border-l md:border-l' : ''} ${i >= 2 ? 'border-t md:border-t-0 print:border-t-0' : ''} border-line`}
                 >
-                  キャンセル
-                </button>
+                  <p className="text-xs font-bold">{kpi.label}</p>
+                  <p className="text-[11px] text-slate-500">{kpi.note}</p>
+                  <p className={`num mt-3 font-bold tracking-tight ${kpi.strong ? 'text-[28px] text-brand-700' : 'text-2xl'} print:text-xl`}>
+                    {kpi.value}
+                  </p>
+                  {prev && <div className="mt-2 h-5">{kpi.delta}</div>}
+                </div>
+              ))}
+            </div>
+            {previous && (
+              <p className="mt-3 text-[11px] text-slate-500">
+                前回比は、前回のレポート（<span className="num">{previous.period || '期間未設定'}</span>）との差です。
+              </p>
+            )}
+          </DocSection>
+
+          {/* ---- 02 活動ファネルと収益性 ---- */}
+          <DocSection no="02" title="活動ファネルと収益性">
+            {hasMembers ? (
+              <div className="grid gap-12 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] print:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] print:gap-8">
+                {/* ファネル */}
+                <div>
+                  <p className="label">提案からオファーまで</p>
+                  <div className="mt-4">
+                    {[
+                      { label: '提案', value: totals.proposals, prev: prev?.proposals, width: 100, color: 'bg-ink' },
+                      {
+                        label: '面談',
+                        value: totals.interviews,
+                        prev: prev?.interviews,
+                        width: totals.proposals > 0 ? Math.min(100, (totals.interviews / totals.proposals) * 100) : 0,
+                        color: 'bg-brand-600',
+                        conversion: {
+                          label: '面談移行率',
+                          value: rate(totals.interviews, totals.proposals),
+                          evaluation: calculatedData.interviewEvaluation,
+                          delta: <Delta current={totals.interviewRate} previous={prev?.interviewRate} kind="pt" />,
+                        },
+                      },
+                      {
+                        label: 'オファー',
+                        value: totals.offers,
+                        prev: prev?.offers,
+                        width: totals.proposals > 0 ? Math.max(Math.min(100, (totals.offers / totals.proposals) * 100), totals.offers > 0 ? 3 : 0) : 0,
+                        color: 'bg-brand-500',
+                        conversion: {
+                          label: 'オファー獲得率',
+                          value: rate(totals.offers, totals.interviews),
+                          evaluation: calculatedData.offerEvaluation,
+                          delta: <Delta current={totals.offerRate} previous={prev?.offerRate} kind="pt" />,
+                        },
+                      },
+                    ].map((stage) => (
+                      <div key={stage.label}>
+                        {stage.conversion && (
+                          <div className="flex flex-wrap items-center gap-2 py-3 pl-[72px] text-xs">
+                            <span className="text-slate-400">↓</span>
+                            <span className="text-slate-500">{stage.conversion.label}</span>
+                            <span className="num text-sm font-bold">{stage.conversion.value}</span>
+                            <Tag tone={stage.conversion.evaluation.tone}>{stage.conversion.evaluation.label}</Tag>
+                            {stage.conversion.delta}
+                          </div>
+                        )}
+                        <div className="flex items-center gap-4">
+                          <span className="w-14 shrink-0 text-right text-xs font-bold text-ink-soft">{stage.label}</span>
+                          <div className="h-3 flex-1 overflow-hidden rounded-sm bg-slate-100">
+                            <div className={`h-full rounded-sm ${stage.color}`} style={{ width: `${stage.width}%` }} />
+                          </div>
+                          <span className="num w-16 shrink-0 text-right text-xl font-bold">
+                            {stage.value}
+                            <span className="ml-0.5 text-xs font-semibold text-slate-500">件</span>
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* 還元率別シミュレーション */}
+                <div>
+                  <p className="label">還元率別の実質粗利と費用対効果</p>
+                  <table className="mt-4 w-full text-sm">
+                    <thead>
+                      <tr className="border-b border-ink text-[11px] font-bold text-slate-500">
+                        <th className="py-2 text-left font-bold">還元率</th>
+                        <th className="py-2 text-right font-bold">実質粗利</th>
+                        <th className="py-2 text-right font-bold">費用対効果</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {calculatedData.profitData.map((p) => {
+                        const active = Math.round(p.returnRate) === Math.round(selectedReturnRate * 100);
+                        return (
+                          <tr key={p.returnRate} className={`border-b border-line ${active ? 'bg-brand-50' : ''}`}>
+                            <td className="py-3 pl-2 font-semibold">
+                              <span className="num">{p.returnRate}%</span>還元
+                              {active && <span className="ml-2 text-[10px] font-bold text-brand-700 print:hidden">表示中</span>}
+                            </td>
+                            <td className={`num py-3 text-right font-semibold ${p.grossProfit < 0 ? 'text-slate-400' : ''}`}>{yen(p.grossProfit)}</td>
+                            <td className="num py-3 pr-2 text-right text-base font-bold text-brand-700">{p.costEffectiveness.toFixed(0)}%</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                  <p className="mt-3 text-[11px] leading-relaxed text-slate-500">
+                    実質粗利＝売上獲得金額×（1−還元率）−支援費合計（<span className="num">{yen(totals.supportFee)}</span>）。
+                    費用対効果＝実質粗利÷35万円。
+                  </p>
+                </div>
               </div>
             ) : (
-              <div
-                onClick={() => fileInputRef.current?.click()}
-                onDragOver={handleDragOver}
-                onDragLeave={handleDragLeave}
-                onDrop={handleDrop}
-                role="button"
-                tabIndex={0}
-                className={`flex flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed p-8 text-center cursor-pointer transition-colors ${
-                  isDragOver ? 'border-slate-900 bg-slate-50' : 'border-slate-200 hover:border-slate-300 hover:bg-slate-50/50'
-                }`}
-              >
-                <p className="text-sm font-semibold text-slate-700">
-                  CSV/Excelファイルをここにドラッグ&ドロップ、またはクリックして選択
-                </p>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept={`${ACCEPTED_FILE_EXTENSIONS},${ACCEPTED_FILE_MIME_TYPES}`}
-                  className="hidden"
-                  onChange={handleCsvChange}
-                />
-              </div>
+              <p className="rounded-md border border-dashed border-line py-10 text-center text-sm text-slate-400">要員データがありません</p>
             )}
-            {/* 保存されるレポートでは、誤って中身をサンプルに置き換えないようにボタンを出さない */}
-            {!onDataChange && (
-            <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={handleReset}
-                className="px-3 py-1.5 text-sm font-semibold rounded-lg border border-red-200 text-red-600 hover:bg-red-50 transition-colors"
-              >
-                サンプルデータに戻す
-              </button>
-            </div>
-            )}
-          </div>
-        )}
-        {importErrors.length > 0 && (
-          <div className="mt-3 p-3 rounded-lg bg-red-50 border border-red-100 text-xs text-red-700 space-y-1">
-            <p className="font-semibold">ファイル読み込みで一部の行をスキップしました：</p>
-            {importErrors.map((err) => (
-              <p key={err}>・{err}</p>
-            ))}
-          </div>
-        )}
-      </header>
+          </DocSection>
 
-      {/* サマリー: 2x2クアドラント（印刷時は縦1列にして、A4縦表示でも読みやすくする） */}
-      <div className="print-quadrants grid grid-cols-1 lg:grid-cols-2 gap-6 print:grid-cols-1 print:gap-3">
-        {/* 全体実績 */}
-        <section className="p-6 print:p-4 bg-slate-50 rounded-2xl border border-slate-100 print:bg-white print:border-slate-300 print:break-inside-avoid">
-          <h2 className="text-lg font-bold mb-4">全体実績</h2>
-          <div className="flex flex-col gap-3.5">
-            <div className="p-5 bg-gradient-to-br from-green-50 to-emerald-50 rounded-xl border border-green-100 text-center">
-              <p className="text-sm font-semibold text-green-800">売上獲得金額（合計単価）</p>
-              <p className="font-display text-4xl font-extrabold mt-1 text-green-600 tabular-nums break-all">
-                {formatCurrency(calculatedData.totalUnitPrices)}
-              </p>
-            </div>
-            <div className="grid grid-cols-3 gap-3 print:gap-2">
-              <div className="p-4 print:p-3 bg-white rounded-xl border border-slate-200 text-center">
-                <p className="text-xs text-slate-500">稼働要員数</p>
-                <p className="font-display text-2xl font-extrabold mt-1.5 tabular-nums">
-                  {data.members.length}
-                  <span className="text-xs font-semibold text-slate-500 ml-0.5">名</span>
-                </p>
-              </div>
-              {/* オファー人数。平均単価の母数がこの人数であることを読み手に示すため、隣に並べる */}
-              <div className="p-4 print:p-3 bg-white rounded-xl border border-slate-200 text-center">
-                <p className="text-xs text-slate-500">オファー人数</p>
-                <p className="font-display text-2xl font-extrabold mt-1.5 tabular-nums">
-                  {calculatedData.offerMemberCount}
-                  <span className="text-xs font-semibold text-slate-500 ml-0.5">名</span>
-                </p>
-              </div>
-              <div className="p-4 print:p-3 bg-white rounded-xl border border-slate-200 text-center">
-                <p className="text-xs text-slate-500">要員平均単価</p>
-                <p className="font-display text-xl font-extrabold mt-1.5 tabular-nums break-all">
-                  {formatCurrency(calculatedData.averageWonUnitPrice)}
-                </p>
-                <p className="text-[10px] text-slate-400 mt-0.5">オファー獲得者の平均</p>
-              </div>
-            </div>
-            <div className="p-4 bg-gradient-to-br from-green-50 to-emerald-50 rounded-xl border border-green-100 text-center">
-              <p className="text-xs font-semibold text-green-800">実質粗利（{selectedReturnRate * 100}%還元・支援費控除後）</p>
-              <p className="font-display text-2xl font-extrabold mt-1.5 text-green-600 tabular-nums">
-                {formatCurrency(calculatedData.selectedGrossProfit)}
-              </p>
-              {calculatedData.totalSupportFee > 0 && (
-                <p className="text-[11px] text-green-700/70 mt-1">
-                  支援費合計 {formatCurrency(calculatedData.totalSupportFee)} を控除済み
-                </p>
-              )}
-            </div>
-          </div>
-        </section>
-
-        {/* ファネル分析（「全体実績」と同じページに置くため print-section は付けない） */}
-        <section className="p-6 print:p-4 bg-slate-50 rounded-2xl border border-slate-100 print:bg-white print:border-slate-300 print:break-inside-avoid flex flex-col">
-          <h2 className="text-lg font-bold mb-4">ファネル分析</h2>
-          {hasMembers ? (
-            <div className="flex-1 flex flex-col justify-center">
-              {/* 提案 */}
-              <div className="flex items-center gap-3">
-                <div className="w-14 shrink-0 text-xs font-bold text-slate-600 text-right">提案</div>
-                <div className="flex-1 h-11 bg-slate-100 rounded-xl overflow-hidden">
-                  <div className="h-full rounded-xl bg-gradient-to-r from-slate-700 to-slate-500" style={{ width: '100%' }} />
-                </div>
-                <div className="w-16 shrink-0 font-display text-xl font-extrabold tabular-nums">
-                  {calculatedData.totalProposals}
-                  <span className="text-xs font-semibold text-slate-500 ml-0.5">件</span>
-                </div>
-              </div>
-
-              {/* 面談移行率コネクタ */}
-              <div className="flex items-center gap-2 py-2 pl-[68px]">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#cbd5e1" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M12 5v14M6 13l6 6 6-6" />
-                </svg>
-                <span className="text-xs text-slate-500">面談移行率</span>
-                <span className="text-sm font-extrabold text-slate-900 tabular-nums">
-                  {calculateRate(calculatedData.totalInterviews, calculatedData.totalProposals)}
-                </span>
-                <span
-                  className={`inline-block px-2.5 py-1 rounded-full text-[11px] font-semibold ${toneBadgeClasses(calculatedData.interviewEvaluation.tone)}`}
-                >
-                  {calculatedData.interviewEvaluation.label}
-                </span>
-              </div>
-
-              {/* 面談 */}
-              <div className="flex items-center gap-3">
-                <div className="w-14 shrink-0 text-xs font-bold text-slate-600 text-right">面談</div>
-                <div className="flex-1 h-11 bg-slate-100 rounded-xl overflow-hidden">
-                  <div
-                    className="h-full rounded-xl bg-gradient-to-r from-indigo-600 to-indigo-500"
-                    style={{ width: `${calculatedData.interviewBarWidth}%` }}
-                  />
-                </div>
-                <div className="w-16 shrink-0 font-display text-xl font-extrabold tabular-nums">
-                  {calculatedData.totalInterviews}
-                  <span className="text-xs font-semibold text-slate-500 ml-0.5">件</span>
-                </div>
-              </div>
-
-              {/* オファー獲得率コネクタ */}
-              <div className="flex items-center gap-2 py-2 pl-[68px]">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#cbd5e1" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M12 5v14M6 13l6 6 6-6" />
-                </svg>
-                <span className="text-xs text-slate-500">オファー獲得率</span>
-                <span className="text-sm font-extrabold text-slate-900 tabular-nums">
-                  {calculateRate(calculatedData.totalOffers, calculatedData.totalInterviews)}
-                </span>
-                <span
-                  className={`inline-block px-2.5 py-1 rounded-full text-[11px] font-semibold ${toneBadgeClasses(calculatedData.offerEvaluation.tone)}`}
-                >
-                  {calculatedData.offerEvaluation.label}
-                </span>
-              </div>
-
-              {/* オファー */}
-              <div className="flex items-center gap-3">
-                <div className="w-14 shrink-0 text-xs font-bold text-amber-600 text-right">オファー</div>
-                <div className="flex-1 h-11 bg-slate-100 rounded-xl overflow-hidden">
-                  <div
-                    className="h-full rounded-xl bg-gradient-to-r from-amber-500 to-amber-400"
-                    style={{ width: `${Math.max(calculatedData.offerBarWidth, calculatedData.totalOffers > 0 ? 6 : 0)}%` }}
-                  />
-                </div>
-                <div className="w-16 shrink-0 font-display text-xl font-extrabold tabular-nums">
-                  {calculatedData.totalOffers}
-                  <span className="text-xs font-semibold text-slate-500 ml-0.5">件</span>
-                </div>
-              </div>
-            </div>
-          ) : (
-            <div className="flex-1 flex items-center justify-center p-6 text-center rounded-xl border border-dashed border-slate-200 text-slate-400 text-sm">
-              要員データがありません
-            </div>
-          )}
-        </section>
-
-        {/* 還元率別の実質粗利と対効果。ここから新しいページを始め、
-            続く「全体の傾向と対策」と同じページに収める */}
-        <section className="print-section p-6 print:p-4 bg-slate-50 rounded-2xl border border-slate-100 print:bg-white print:border-slate-300 print:break-inside-avoid">
-          <h2 className="text-lg font-bold mb-1">還元率別の実質粗利と対効果</h2>
-          <div className="overflow-hidden rounded-xl border border-slate-200">
-            <table className="w-full text-sm">
-              <thead className="bg-white text-slate-500 font-medium">
-                <tr>
-                  <th className="p-3 text-left">還元率</th>
-                  <th className="p-3 text-right">実質粗利</th>
-                  <th className="p-3 text-right">費用対効果</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200">
-                {calculatedData.profitData.map((profit) => {
-                  return (
-                    <tr key={profit.returnRate} className="bg-white/60">
-                      <td className="p-3 font-medium text-slate-700">{profit.returnRate}%還元</td>
-                      <td className="p-3 text-right font-semibold tabular-nums">{formatCurrency(profit.grossProfit)}</td>
-                      <td className="p-3 text-right font-bold text-indigo-600 tabular-nums">
-                        {profit.costEffectiveness.toFixed(0)}%
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </section>
-
-        {/* 全体の傾向と対策。左にチーム全体の傾向、右に今後の対策。要員数に応じて高さが変わるため、ブロック単位ではなく
-            カード単位で改ページを避ける（ブロック全体をavoidにすると用紙下部が大きく空く） */}
-        <section className="p-6 print:p-4 bg-slate-50 rounded-2xl border border-slate-100 print:bg-white print:border-slate-300">
-          <h2 className="text-lg font-bold mb-4 print:break-after-avoid">全体の傾向と対策</h2>
-          {hasMembers ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="space-y-3">
-                <p className="text-xs font-bold text-slate-500">全体の傾向</p>
-                {calculatedData.overallTrends.map((trend) => (
-                  <div key={trend.title} className={`p-3 rounded-xl print:break-inside-avoid ${toneCardClasses(trend.tone)}`}>
-                    <p className="font-bold text-sm">{trend.title}</p>
-                    <p className="text-xs mt-1 leading-relaxed opacity-90">{trend.detail}</p>
-                  </div>
-                ))}
-              </div>
-              <div className="space-y-2">
-                <p className="text-xs font-bold text-slate-500">今後の対策</p>
-                {isEditing ? (
-                  <div className="space-y-2">
-                    {/* 1項目ごとにテキストエリアを分ける。番号は表示側と同じ順序で振られる。 */}
-                    {actionPlanEditItems.map((action, idx) => (
-                      <div key={idx} className="flex items-start gap-2">
-                        <span className="shrink-0 mt-1.5 w-6 h-6 rounded-full bg-slate-900 text-white text-xs font-bold flex items-center justify-center">
-                          {idx + 1}
-                        </span>
-                        <textarea
-                          className="flex-1 min-w-0 rounded-lg border border-indigo-200 bg-indigo-50/40 p-2 text-xs leading-relaxed text-slate-900"
-                          rows={3}
-                          placeholder="対策を入力"
-                          value={action}
-                          onChange={(e) => updateActionPlanItem(idx, e.target.value)}
-                        />
-                        <button
-                          type="button"
-                          onClick={() => removeActionPlanItem(idx)}
-                          className="shrink-0 mt-1.5 text-xs font-semibold text-red-500 hover:text-red-700"
-                        >
-                          削除
-                        </button>
-                      </div>
+          {/* ---- 03 全体の傾向と対策 ---- */}
+          <DocSection
+            no="03"
+            title="全体の傾向と対策"
+            className="print:break-inside-avoid"
+            action={isEditing && data.actionPlanText?.trim() ? <ResetToAuto onClick={() => updateHeaderField({ actionPlanText: '' })} /> : undefined}
+          >
+            {hasMembers ? (
+              <div className="grid gap-12 md:grid-cols-2 print:grid-cols-2 print:gap-8">
+                <div>
+                  <p className="label">全体の傾向</p>
+                  <ul className="mt-2 divide-y divide-line">
+                    {calculatedData.overallTrends.map((trend) => (
+                      <li key={trend.title} className="flex gap-3 py-4 print:break-inside-avoid print:py-3">
+                        <span className={`mt-[7px] h-2 w-2 shrink-0 rounded-full ${toneDotClass(trend.tone)}`} />
+                        <div>
+                          <p className="text-sm font-bold">{trend.title}</p>
+                          <p className="mt-1 text-[13px] leading-relaxed text-ink-soft">{trend.detail}</p>
+                        </div>
+                      </li>
                     ))}
-                    <div className="flex items-center gap-4 pl-8">
-                      <button
-                        type="button"
-                        onClick={addActionPlanItem}
-                        className="text-xs font-semibold text-slate-600 hover:text-slate-900"
-                      >
-                        ＋ 対策を追加
-                      </button>
-                      {data.actionPlanText?.trim() && (
-                        <button
-                          type="button"
-                          onClick={() => updateHeaderField({ actionPlanText: '' })}
-                          className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 underline print:hidden"
-                        >
-                          自動生成に戻す
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    {displayedActionPlanItems.map((action, idx) => (
-                      <div key={`${idx}-${action}`} className="flex gap-3 p-3 bg-white rounded-xl border border-slate-200 print:break-inside-avoid">
-                        <span className="shrink-0 w-6 h-6 rounded-full bg-slate-900 text-white text-xs font-bold flex items-center justify-center">
-                          {idx + 1}
-                        </span>
-                        <p className="text-xs leading-relaxed text-slate-700">{action}</p>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          ) : (
-            <div className="p-6 text-center rounded-xl border border-dashed border-slate-200 text-slate-400 text-sm">
-              要員データがありません
-            </div>
-          )}
-        </section>
-      </div>
-
-      {/* 要員別診断 & ファネル図 */}
-      <section className="print-section space-y-8 print:space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-xl font-bold border-l-4 border-indigo-600 pl-3 print:break-after-avoid">要員別詳細データ</h2>
-          <div className="flex items-center gap-3 print:hidden">
-            <span className="text-sm font-semibold text-slate-500">還元率</span>
-            <div className="inline-flex gap-1 bg-slate-100 p-1 rounded-2xl border border-slate-200">
-              {RETURN_RATE_OPTIONS.map((opt) => {
-                const isActive = Math.round(opt.returnRate * 100) === Math.round(selectedReturnRate * 100);
-                return (
-                  <button
-                    key={opt.returnRate}
-                    type="button"
-                    onClick={() => setSelectedReturnRate(opt.returnRate)}
-                    className={`rounded-xl px-4 py-1.5 text-sm font-bold transition-colors ${
-                      isActive ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-600 hover:bg-white'
-                    }`}
-                  >
-                    {opt.returnRate * 100}%
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-
-        {!hasMembers ? (
-          <div className="p-10 text-center rounded-xl border border-dashed border-slate-200 text-slate-400">
-            <p className="font-semibold">要員データがありません</p>
-            <p className="text-sm mt-1">「データを編集」から要員を追加するか、CSVを読み込んでください。</p>
-          </div>
-        ) : (
-          <>
-          <div className="overflow-x-auto rounded-xl border border-slate-100 shadow-inner print:hidden">
-            {/* 画面表示用。数値は1行目にまとめ、文章（診断コメント・対策・理由）は
-                各要員の2行目に全幅で表示する。列を詰め込むと文章列が1〜2文字幅に潰れて読めなくなるため。 */}
-            <table className="member-detail-table w-full min-w-[960px] text-sm">
-              <thead className="bg-slate-50 text-xs text-slate-500 font-semibold">
-                <tr className="whitespace-nowrap">
-                  <th className="px-4 py-3 text-left w-10">#</th>
-                  <th className="px-4 py-3 text-left">氏名・営業期間</th>
-                  <th className="px-4 py-3 text-right">提案単価</th>
-                  <th className="px-4 py-3 text-right">オファー単価</th>
-                  <th className="px-4 py-3 text-right">支援費</th>
-                  <th className="px-4 py-3 text-center">提案</th>
-                  <th className="px-4 py-3 text-center">面談（移行率）</th>
-                  <th className="px-4 py-3 text-center">オファー</th>
-                  <th className="px-4 py-3 text-right">
-                    実質粗利
-                    <span className="block text-[10px] font-normal text-slate-400">
-                      {selectedReturnRate * 100}%還元・支援費控除後
-                    </span>
-                  </th>
-                  <th className="px-4 py-3 text-left">診断</th>
-                  {isEditing && <th className="px-4 py-3 text-center">操作</th>}
-                </tr>
-              </thead>
-              {calculatedData.memberCalculations.map((m, idx) => {
-                const actionText = m.actionNote?.trim() ? m.actionNote : getMemberActionText(m.diagnosis.label);
-                const hasReasons = Boolean(m.closeReason?.trim() || m.proposalReason?.trim());
-                return (
-                  <tbody key={m.id} className="border-t border-slate-200 first:border-t-0">
-                    <tr className="align-top">
-                      <td className="px-4 pt-4 pb-2 font-mono text-xs text-slate-400">{idx + 1}</td>
-                      <td className="px-4 pt-4 pb-2">
-                        {isEditing ? (
-                          <div className="flex flex-col gap-1">
-                            <input
-                              className="w-32 rounded border border-slate-200 px-2 py-1 font-semibold"
-                              value={m.name}
-                              onChange={(e) => updateMember(m.id, { name: e.target.value })}
-                            />
-                            <input
-                              type="date"
-                              aria-label="営業開始日"
-                              className="w-36 rounded border border-slate-200 px-2 py-1 text-xs"
-                              value={m.salesStartDate ?? ''}
-                              onChange={(e) => updateMember(m.id, { salesStartDate: e.target.value || undefined })}
-                            />
-                            <input
-                              type="date"
-                              aria-label="営業終了日（空欄なら期間末まで継続）"
-                              className="w-36 rounded border border-slate-200 px-2 py-1 text-xs"
-                              value={m.salesEndDate ?? ''}
-                              onChange={(e) => updateMember(m.id, { salesEndDate: e.target.value || undefined })}
-                            />
-                          </div>
-                        ) : (
-                          <>
-                            <span className="block font-bold text-slate-800 whitespace-nowrap">{m.name}</span>
-                            {/* 途中終了した要員は提案数が少なくなるため、営業日数を明示する */}
-                            <span className="block mt-0.5 text-xs text-slate-400 whitespace-nowrap tabular-nums">
-                              {m.salesPeriod ? `${m.salesPeriod.label}（${m.salesPeriod.days}日間）` : '営業期間 未入力'}
-                            </span>
-                          </>
-                        )}
-                      </td>
-                      <td className="px-4 pt-4 pb-2 text-right text-slate-500 whitespace-nowrap tabular-nums">
-                        {isEditing ? (
-                          <input
-                            type="number"
-                            className="w-28 rounded border border-slate-200 px-2 py-1 text-right"
-                            placeholder="任意"
-                            value={m.proposalUnitPrice ?? ''}
-                            onChange={(e) =>
-                              updateMember(m.id, {
-                                proposalUnitPrice: e.target.value === '' ? undefined : Number(e.target.value),
-                              })
-                            }
+                  </ul>
+                </div>
+                <div>
+                  <p className="label">今後の対策</p>
+                  {isEditing ? (
+                    <div className="mt-4 space-y-3">
+                      {/* 1項目ごとにテキストエリアを分ける。番号は表示側と同じ順序で振られる。 */}
+                      {actionPlanEditItems.map((action, idx) => (
+                        <div key={idx} className="flex items-start gap-3">
+                          <span className="num mt-2 w-6 shrink-0 text-sm font-bold text-brand-600">{String(idx + 1).padStart(2, '0')}</span>
+                          <textarea
+                            className="field flex-1 text-[13px]"
+                            rows={3}
+                            placeholder="対策を入力"
+                            value={action}
+                            onChange={(e) => updateActionPlanItem(idx, e.target.value)}
                           />
-                        ) : m.proposalUnitPrice !== undefined ? (
-                          formatCurrency(m.proposalUnitPrice)
-                        ) : (
-                          '－'
-                        )}
-                      </td>
-                      <td className="px-4 pt-4 pb-2 text-right font-bold whitespace-nowrap tabular-nums">
-                        {isEditing ? (
-                          <input
-                            type="number"
-                            className="w-28 rounded border border-slate-200 px-2 py-1 text-right"
-                            value={m.unitPrice}
-                            onChange={(e) => updateMember(m.id, { unitPrice: Number(e.target.value) })}
-                          />
-                        ) : m.offers > 0 ? (
-                          formatCurrency(m.unitPrice)
-                        ) : (
-                          <span className="font-normal text-slate-400">－</span>
-                        )}
-                      </td>
-                      <td className="px-4 pt-4 pb-2 text-right whitespace-nowrap tabular-nums">
-                        {isEditing ? (
-                          <input
-                            type="number"
-                            className="w-24 rounded border border-slate-200 px-2 py-1 text-right"
-                            value={m.supportFee}
-                            onChange={(e) => updateMember(m.id, { supportFee: Number(e.target.value) })}
-                          />
-                        ) : (
-                          formatCurrency(m.supportFee)
-                        )}
-                      </td>
-                      <td className="px-4 pt-4 pb-2 text-center tabular-nums">
-                        {isEditing ? (
-                          <input
-                            type="number"
-                            className="w-16 rounded border border-slate-200 px-2 py-1 text-center"
-                            value={m.proposals}
-                            onChange={(e) => updateMember(m.id, { proposals: Number(e.target.value) })}
-                          />
-                        ) : (
-                          m.proposals
-                        )}
-                      </td>
-                      <td className="px-4 pt-4 pb-2 text-center whitespace-nowrap tabular-nums">
-                        {isEditing ? (
-                          <input
-                            type="number"
-                            className="w-16 rounded border border-slate-200 px-2 py-1 text-center"
-                            value={m.interviews}
-                            onChange={(e) => updateMember(m.id, { interviews: Number(e.target.value) })}
-                          />
-                        ) : (
-                          <>
-                            {m.interviews}
-                            <span className="ml-1 text-xs text-slate-400">（{calculateRate(m.interviews, m.proposals)}）</span>
-                          </>
-                        )}
-                      </td>
-                      <td className="px-4 pt-4 pb-2 text-center tabular-nums">
-                        {isEditing ? (
-                          <input
-                            type="number"
-                            className="w-16 rounded border border-slate-200 px-2 py-1 text-center"
-                            value={m.offers}
-                            onChange={(e) => updateMember(m.id, { offers: Number(e.target.value) })}
-                          />
-                        ) : (
-                          m.offers
-                        )}
-                      </td>
-                      <td
-                        className={`px-4 pt-4 pb-2 text-right font-bold whitespace-nowrap tabular-nums ${
-                          m.grossProfit < 0 ? 'text-slate-400' : 'text-indigo-700'
-                        }`}
-                      >
-                        {formatCurrency(m.grossProfit)}
-                      </td>
-                      <td className="px-4 pt-4 pb-2">
-                        <span
-                          className={`inline-block whitespace-nowrap px-3 py-1 rounded-full text-xs font-semibold ${toneBadgeClasses(m.diagnosis.tone)}`}
-                        >
-                          {m.diagnosis.label}
-                        </span>
-                      </td>
-                      {isEditing && (
-                        <td className="px-4 pt-4 pb-2 text-center">
                           <button
                             type="button"
-                            onClick={() => removeMember(m.id)}
-                            className="text-red-500 hover:text-red-700 text-xs font-semibold"
+                            onClick={() => removeActionPlanItem(idx)}
+                            aria-label="この対策を削除"
+                            className="btn btn-ghost btn-sm mt-1 px-2 text-slate-400 hover:text-red-700"
                           >
-                            削除
+                            <Icon name="x" size={14} />
                           </button>
-                        </td>
-                      )}
-                    </tr>
-                    <tr>
-                      <td />
-                      <td colSpan={isEditing ? 10 : 9} className="px-4 pt-1 pb-5">
-                        <div className="grid gap-3 md:grid-cols-2">
-                          <div className="rounded-lg bg-slate-50 px-4 py-3">
-                            <p className="text-[11px] font-bold text-slate-400 mb-1">診断コメント</p>
-                            {isEditing ? (
-                              <textarea
-                                className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-xs leading-relaxed"
-                                rows={3}
-                                value={m.diagnosisNote?.trim() ? m.diagnosisNote : m.autoDiagnosisComment}
-                                onChange={(e) => updateMember(m.id, { diagnosisNote: e.target.value })}
-                              />
-                            ) : (
-                              <p className="text-xs leading-relaxed text-slate-600">{m.diagnosis.comment}</p>
-                            )}
-                          </div>
-                          <div className="rounded-lg bg-indigo-50/60 px-4 py-3">
-                            <p className="text-[11px] font-bold text-indigo-400 mb-1">今後の対策</p>
-                            {isEditing ? (
-                              <textarea
-                                className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-xs leading-relaxed"
-                                rows={3}
-                                value={actionText}
-                                onChange={(e) => updateMember(m.id, { actionNote: e.target.value })}
-                              />
-                            ) : (
-                              <p className="text-xs leading-relaxed text-slate-700 whitespace-pre-line">{actionText}</p>
-                            )}
-                          </div>
                         </div>
-                        {isEditing ? (
-                          <div className="mt-3 grid gap-3 md:grid-cols-2 text-xs">
-                            <label className="flex flex-col gap-1 text-slate-500">
-                              営業終了理由
-                              <input
-                                className="rounded border border-slate-200 px-2 py-1 text-slate-800"
-                                placeholder="任意（例：条件不一致）"
-                                value={m.closeReason ?? ''}
-                                onChange={(e) => updateMember(m.id, { closeReason: e.target.value })}
-                              />
-                            </label>
-                            <label className="flex flex-col gap-1 text-slate-500">
-                              提案が伸びない要因
-                              <input
-                                className="rounded border border-slate-200 px-2 py-1 text-slate-800"
-                                placeholder="任意（例：想定単価に合う案件が少ない）"
-                                value={m.proposalReason ?? ''}
-                                onChange={(e) => updateMember(m.id, { proposalReason: e.target.value })}
-                              />
-                            </label>
-                          </div>
-                        ) : (
-                          hasReasons && (
-                            <dl className="mt-2 flex flex-wrap gap-x-6 gap-y-1 text-xs text-slate-500">
-                              {m.closeReason?.trim() && (
-                                <div className="flex gap-2">
-                                  <dt className="font-semibold text-slate-400">営業終了理由</dt>
-                                  <dd>{m.closeReason}</dd>
-                                </div>
+                      ))}
+                      <button type="button" onClick={addActionPlanItem} className="btn btn-ghost btn-sm ml-7 text-brand-700">
+                        <Icon name="plus" size={14} />
+                        対策を追加
+                      </button>
+                    </div>
+                  ) : (
+                    <ol className="mt-2 divide-y divide-line">
+                      {displayedActionPlanItems.map((action, idx) => {
+                        // 「見出し：本文」の形なら見出しを太字にする
+                        const [head, ...rest] = action.split('：');
+                        const body = rest.join('：');
+                        return (
+                          <li key={`${idx}-${action}`} className="flex gap-4 py-4 print:break-inside-avoid print:py-3">
+                            <span className="num w-6 shrink-0 text-sm font-bold text-brand-600">{String(idx + 1).padStart(2, '0')}</span>
+                            <p className="text-[13px] leading-relaxed text-ink-soft">
+                              {body ? (
+                                <>
+                                  <span className="block text-sm font-bold text-ink">{head}</span>
+                                  {body}
+                                </>
+                              ) : (
+                                action
                               )}
-                              {m.proposalReason?.trim() && (
-                                <div className="flex gap-2">
-                                  <dt className="font-semibold text-slate-400">提案が伸びない要因</dt>
-                                  <dd>{m.proposalReason}</dd>
-                                </div>
-                              )}
-                            </dl>
-                          )
-                        )}
-                      </td>
-                    </tr>
-                  </tbody>
-                );
-              })}
-            </table>
-            {isEditing && (
-              <div className="p-3 bg-slate-50 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={addMember}
-                  className="text-sm font-semibold text-slate-600 hover:text-slate-900"
-                >
-                  ＋ 要員を追加
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* 印刷用レイアウト（A4縦表示を想定）。画面表示用の横長な表は用紙幅に収まらず読みにくいため、
-              印刷時のみ要員1名ごとのカードを縦に並べる構成に切り替える。 */}
-          <div className="hidden print:block space-y-3">
-            {calculatedData.memberCalculations.map((m, idx) => (
-              <div key={m.id} className="print:break-inside-avoid rounded-xl border border-slate-300 overflow-hidden">
-                <div className="flex items-center justify-between gap-3 px-4 py-2.5 bg-slate-100 border-b border-slate-300">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-[10px] text-slate-400">{String(idx + 1).padStart(2, '0')}</span>
-                    <span className="font-bold text-sm">{m.name}</span>
-                  </div>
-                  <span
-                    className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-semibold ${toneBadgeClasses(m.diagnosis.tone)}`}
-                  >
-                    {m.diagnosis.label}
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-4 divide-x divide-slate-200 border-b border-slate-200 text-center">
-                  {/* オファーが出た要員はオファー単価（提案単価があれば差額を併記）、
-                      オファー未獲得の要員は提案単価を出す。単価欄が¥0のまま並ぶのを避けるため。 */}
-                  <div className="px-2 py-2">
-                    {m.offers > 0 ? (
-                      <>
-                        <p className="text-[9px] text-slate-400">オファー単価</p>
-                        <p className="text-xs font-bold tabular-nums">{formatCurrency(m.unitPrice)}</p>
-                        {m.proposalUnitPrice !== undefined && m.proposalUnitPrice !== m.unitPrice && (
-                          <p className="text-[8px] text-slate-400 tabular-nums">
-                            提案 {formatCurrency(m.proposalUnitPrice)}
-                          </p>
-                        )}
-                      </>
-                    ) : (
-                      <>
-                        <p className="text-[9px] text-slate-400">提案単価</p>
-                        <p className="text-xs font-bold tabular-nums">
-                          {m.proposalUnitPrice !== undefined ? formatCurrency(m.proposalUnitPrice) : '－'}
-                        </p>
-                        <p className="text-[8px] text-slate-400">オファー未獲得</p>
-                      </>
-                    )}
-                  </div>
-                  <div className="px-2 py-2">
-                    <p className="text-[9px] text-slate-400">支援費</p>
-                    <p className="text-xs font-bold tabular-nums">{formatCurrency(m.supportFee)}</p>
-                  </div>
-                  <div className={`px-2 py-2 ${m.grossProfit < 0 ? 'bg-slate-50' : 'bg-emerald-50'}`}>
-                    <p className={`text-[9px] ${m.grossProfit < 0 ? 'text-slate-500' : 'text-emerald-700'}`}>
-                      実質粗利（{selectedReturnRate * 100}%還元）
-                    </p>
-                    <p
-                      className={`text-xs font-extrabold tabular-nums ${
-                        m.grossProfit < 0 ? 'text-slate-500' : 'text-emerald-700'
-                      }`}
-                    >
-                      {formatCurrency(m.grossProfit)}
-                    </p>
-                  </div>
-                  <div className="px-2 py-2">
-                    <p className="text-[9px] text-slate-400">面談移行率</p>
-                    <p className="text-xs font-bold tabular-nums">{calculateRate(m.interviews, m.proposals)}</p>
-                  </div>
-                </div>
-
-                <div className="px-4 py-2 border-b border-slate-200 text-[11px] text-slate-600 flex items-center gap-3 flex-wrap">
-                  <span>
-                    提案 <b className="tabular-nums">{m.proposals}</b>件
-                  </span>
-                  <span className="text-slate-300">→</span>
-                  <span>
-                    面談 <b className="tabular-nums">{m.interviews}</b>件
-                  </span>
-                  <span className="text-slate-300">→</span>
-                  <span>
-                    オファー <b className="tabular-nums">{m.offers}</b>件
-                  </span>
-                  {/* 営業期間。提案数の絶対値だけでは妥当性が判断できないため、
-                      印刷レイアウトでも実績のすぐ隣に日数を出す。 */}
-                  {m.salesPeriod && (
-                    <span className="text-slate-400">
-                      営業 {m.salesPeriod.label}
-                      <b className="tabular-nums">（{m.salesPeriod.days}日）</b>
-                    </span>
+                            </p>
+                          </li>
+                        );
+                      })}
+                    </ol>
                   )}
-                  {m.closeReason && <span className="ml-auto text-slate-400">営業終了理由：{m.closeReason}</span>}
-                </div>
-
-                {/* 提案が伸びない要因。提案数が少ない場合に「稼働していない」と誤読されないよう、
-                    入力があれば印刷レイアウトにも必ず表示する。 */}
-                {m.proposalReason && (
-                  <div className="px-4 py-1.5 border-b border-slate-200 text-[10px] text-slate-500">
-                    提案が伸びない要因：{m.proposalReason}
-                  </div>
-                )}
-
-                <div className="px-4 py-3 grid grid-cols-2 gap-4">
-                  <div>
-                    <p className="text-[10px] font-bold text-slate-500 mb-1">診断結果</p>
-                    <p className="text-[11px] leading-relaxed text-slate-600">{m.diagnosis.comment}</p>
-                  </div>
-                  <div>
-                    <p className="text-[10px] font-bold text-slate-500 mb-1">今後の対策</p>
-                    <p className="text-[11px] leading-relaxed text-slate-600 whitespace-pre-line">
-                      {m.actionNote?.trim() ? m.actionNote : getMemberActionText(m.diagnosis.label)}
-                    </p>
-                  </div>
                 </div>
               </div>
-            ))}
-          </div>
-          </>
-        )}
+            ) : (
+              <p className="rounded-md border border-dashed border-line py-10 text-center text-sm text-slate-400">要員データがありません</p>
+            )}
+          </DocSection>
 
-      </section>
-
-      {/* 診断コピペ用まとめ */}
-      {hasMembers && (
-        <section className="print-section space-y-4 print:space-y-2">
-          <div className="flex items-center justify-between gap-3 flex-wrap">
-            <h2 className="text-xl font-bold border-l-4 border-indigo-600 pl-3 print:break-after-avoid">全体診断（コピペ用）</h2>
-            <button
-              type="button"
-              onClick={() => void handleCopyDiagnosis()}
-              className={`px-3 py-1.5 text-sm font-bold rounded-lg border transition-colors print:hidden ${
-                copied
-                  ? 'border-green-200 bg-green-50 text-green-700'
-                  : 'border-slate-200 text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              {copied ? 'コピーしました ✓' : 'テキストをコピー'}
-            </button>
-          </div>
-          <div className="p-6 print:p-0 bg-white rounded-2xl border border-slate-100 print:border-0 space-y-2">
-            {isEditing ? (
+          {/* ---- 04 要員別の詳細 ---- */}
+          <DocSection no="04" title="要員別の詳細" className="print-section">
+            {!hasMembers ? (
+              <div className="rounded-md border border-dashed border-line py-10 text-center text-slate-400">
+                <p className="font-semibold">要員データがありません</p>
+                <p className="mt-1 text-sm">「編集する」から要員を追加してください。</p>
+              </div>
+            ) : (
               <>
-                <textarea
-                  className="block w-full rounded-lg border border-indigo-200 bg-indigo-50/40 p-3 text-xs leading-relaxed text-slate-900"
-                  rows={10}
-                  value={data.diagnosisSummaryText?.trim() ? data.diagnosisSummaryText : autoDiagnosisSummaryText}
-                  onChange={(e) => updateHeaderField({ diagnosisSummaryText: e.target.value })}
-                />
-                {data.diagnosisSummaryText?.trim() && (
+                {/* 画面表示用。数値は1行目にまとめ、文章（コメント・対策・理由）は2行目に全幅で表示する */}
+                <div className="-mx-2 overflow-x-auto print:hidden">
+                  <table className="w-full min-w-[900px] text-sm">
+                    <thead>
+                      <tr className="whitespace-nowrap border-b border-ink text-[11px] font-bold text-slate-500">
+                        <th className="w-8 px-2 py-2.5 text-left font-bold">#</th>
+                        <th className="px-2 py-2.5 text-left font-bold">要員・営業期間</th>
+                        <th className="px-2 py-2.5 text-right font-bold">提案</th>
+                        <th className="px-2 py-2.5 text-right font-bold">面談（移行率）</th>
+                        <th className="px-2 py-2.5 text-right font-bold">オファー</th>
+                        <th className="px-2 py-2.5 text-right font-bold">提案単価</th>
+                        <th className="px-2 py-2.5 text-right font-bold">オファー単価</th>
+                        <th className="px-2 py-2.5 text-right font-bold">支援費</th>
+                        <th className="px-2 py-2.5 text-right font-bold">
+                          実質粗利
+                          <span className="block text-[10px] font-medium">{returnRateLabel}</span>
+                        </th>
+                        {isEditing && <th className="w-10" />}
+                      </tr>
+                    </thead>
+                    {calculatedData.memberCalculations.map((m, idx) => {
+                      const actionText = m.actionNote?.trim() ? m.actionNote : getMemberActionText(m.diagnosis.label);
+                      return (
+                        <tbody key={m.id} className="border-b border-line">
+                          <tr className="align-top">
+                            <td className="num px-2 pb-2 pt-5 text-xs text-slate-400">{String(idx + 1).padStart(2, '0')}</td>
+                            <td className="px-2 pb-2 pt-4">
+                              {isEditing ? (
+                                <div className="flex flex-col gap-1.5">
+                                  <input
+                                    aria-label="要員名"
+                                    className="field h-8 w-36 font-semibold"
+                                    value={m.name}
+                                    onChange={(e) => updateMember(m.id, { name: e.target.value })}
+                                  />
+                                  <input
+                                    type="date"
+                                    aria-label="営業開始日"
+                                    className="field h-8 w-36 text-xs"
+                                    value={m.salesStartDate ?? ''}
+                                    onChange={(e) => updateMember(m.id, { salesStartDate: e.target.value || undefined })}
+                                  />
+                                  <input
+                                    type="date"
+                                    aria-label="営業終了日（空欄なら期間末まで継続）"
+                                    className="field h-8 w-36 text-xs"
+                                    value={m.salesEndDate ?? ''}
+                                    onChange={(e) => updateMember(m.id, { salesEndDate: e.target.value || undefined })}
+                                  />
+                                </div>
+                              ) : (
+                                <>
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="whitespace-nowrap font-bold">{m.name}</span>
+                                    <Tag tone={m.diagnosis.tone}>{m.diagnosis.label}</Tag>
+                                  </div>
+                                  {/* 途中終了した要員は提案数が少なくなるため、営業日数を明示する */}
+                                  <span className="num mt-1 block whitespace-nowrap text-xs text-slate-500">
+                                    {m.salesPeriod ? `${m.salesPeriod.label}（${m.salesPeriod.days}日間）` : '営業期間 未入力'}
+                                  </span>
+                                </>
+                              )}
+                            </td>
+                            <td className="num px-2 pb-2 pt-4 text-right">
+                              {isEditing ? (
+                                <input type="number" aria-label="提案" className={`${numInput} w-16`} value={m.proposals} onChange={(e) => updateMember(m.id, { proposals: Number(e.target.value) })} />
+                              ) : (
+                                m.proposals
+                              )}
+                            </td>
+                            <td className="num whitespace-nowrap px-2 pb-2 pt-4 text-right">
+                              {isEditing ? (
+                                <input type="number" aria-label="面談" className={`${numInput} w-16`} value={m.interviews} onChange={(e) => updateMember(m.id, { interviews: Number(e.target.value) })} />
+                              ) : (
+                                <>
+                                  {m.interviews}
+                                  <span className="ml-1 text-xs text-slate-400">（{rate(m.interviews, m.proposals)}）</span>
+                                </>
+                              )}
+                            </td>
+                            <td className="num px-2 pb-2 pt-4 text-right font-bold">
+                              {isEditing ? (
+                                <input type="number" aria-label="オファー" className={`${numInput} w-16`} value={m.offers} onChange={(e) => updateMember(m.id, { offers: Number(e.target.value) })} />
+                              ) : (
+                                m.offers
+                              )}
+                            </td>
+                            <td className="num whitespace-nowrap px-2 pb-2 pt-4 text-right text-slate-500">
+                              {isEditing ? (
+                                <input
+                                  type="number"
+                                  aria-label="提案単価"
+                                  className={`${numInput} w-28`}
+                                  placeholder="任意"
+                                  value={m.proposalUnitPrice ?? ''}
+                                  onChange={(e) => updateMember(m.id, { proposalUnitPrice: e.target.value === '' ? undefined : Number(e.target.value) })}
+                                />
+                              ) : m.proposalUnitPrice !== undefined ? (
+                                yen(m.proposalUnitPrice)
+                              ) : (
+                                '—'
+                              )}
+                            </td>
+                            <td className="num whitespace-nowrap px-2 pb-2 pt-4 text-right font-bold">
+                              {isEditing ? (
+                                <input type="number" aria-label="オファー単価" className={`${numInput} w-28`} value={m.unitPrice} onChange={(e) => updateMember(m.id, { unitPrice: Number(e.target.value) })} />
+                              ) : m.offers > 0 ? (
+                                yen(m.unitPrice)
+                              ) : (
+                                <span className="font-normal text-slate-400">—</span>
+                              )}
+                            </td>
+                            <td className="num whitespace-nowrap px-2 pb-2 pt-4 text-right">
+                              {isEditing ? (
+                                <input type="number" aria-label="支援費" className={`${numInput} w-24`} value={m.supportFee} onChange={(e) => updateMember(m.id, { supportFee: Number(e.target.value) })} />
+                              ) : (
+                                yen(m.supportFee)
+                              )}
+                            </td>
+                            <td className={`num whitespace-nowrap px-2 pb-2 pt-4 text-right font-bold ${m.grossProfit < 0 ? 'text-slate-400' : 'text-brand-700'}`}>
+                              {yen(m.grossProfit)}
+                            </td>
+                            {isEditing && (
+                              <td className="px-2 pb-2 pt-4 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => removeMember(m.id)}
+                                  aria-label={`${m.name}を削除`}
+                                  className="btn btn-ghost btn-sm px-2 text-slate-400 hover:text-red-700"
+                                >
+                                  <Icon name="trash" size={14} />
+                                </button>
+                              </td>
+                            )}
+                          </tr>
+                          <tr>
+                            <td />
+                            <td colSpan={isEditing ? 9 : 8} className="px-2 pb-5 pt-2">
+                              <div className="grid gap-6 md:grid-cols-2">
+                                <div>
+                                  <p className="label">コメント</p>
+                                  {isEditing ? (
+                                    <textarea
+                                      aria-label={`${m.name}のコメント`}
+                                      className="field mt-1.5 text-xs"
+                                      rows={4}
+                                      value={m.diagnosisNote?.trim() ? m.diagnosisNote : m.autoDiagnosisComment}
+                                      onChange={(e) => updateMember(m.id, { diagnosisNote: e.target.value })}
+                                    />
+                                  ) : (
+                                    <p className="mt-1.5 text-[13px] leading-relaxed text-ink-soft">{m.diagnosis.comment}</p>
+                                  )}
+                                </div>
+                                <div>
+                                  <p className="label">今後の対策</p>
+                                  {isEditing ? (
+                                    <textarea
+                                      aria-label={`${m.name}の今後の対策`}
+                                      className="field mt-1.5 text-xs"
+                                      rows={4}
+                                      value={actionText}
+                                      onChange={(e) => updateMember(m.id, { actionNote: e.target.value })}
+                                    />
+                                  ) : (
+                                    <p className="mt-1.5 whitespace-pre-line text-[13px] leading-relaxed text-ink-soft">{actionText}</p>
+                                  )}
+                                </div>
+                              </div>
+                              {isEditing ? (
+                                <div className="mt-4 grid gap-6 md:grid-cols-2">
+                                  <label className="block">
+                                    <span className="label">営業終了理由</span>
+                                    <input
+                                      className="field mt-1.5 h-8 text-xs"
+                                      placeholder="任意（例：条件不一致）"
+                                      value={m.closeReason ?? ''}
+                                      onChange={(e) => updateMember(m.id, { closeReason: e.target.value })}
+                                    />
+                                  </label>
+                                  <label className="block">
+                                    <span className="label">提案が伸びない要因</span>
+                                    <input
+                                      className="field mt-1.5 h-8 text-xs"
+                                      placeholder="任意（例：想定単価に合う案件が少ない）"
+                                      value={m.proposalReason ?? ''}
+                                      onChange={(e) => updateMember(m.id, { proposalReason: e.target.value })}
+                                    />
+                                  </label>
+                                </div>
+                              ) : (
+                                (m.closeReason?.trim() || m.proposalReason?.trim()) && (
+                                  <dl className="mt-3 flex flex-wrap gap-x-8 gap-y-1 text-xs">
+                                    {m.closeReason?.trim() && (
+                                      <div className="flex gap-2">
+                                        <dt className="font-bold text-slate-500">営業終了理由</dt>
+                                        <dd>{m.closeReason}</dd>
+                                      </div>
+                                    )}
+                                    {m.proposalReason?.trim() && (
+                                      <div className="flex gap-2">
+                                        <dt className="font-bold text-slate-500">提案が伸びない要因</dt>
+                                        <dd>{m.proposalReason}</dd>
+                                      </div>
+                                    )}
+                                  </dl>
+                                )
+                              )}
+                            </td>
+                          </tr>
+                        </tbody>
+                      );
+                    })}
+                  </table>
+                  {isEditing && (
+                    <button type="button" onClick={addMember} className="btn btn-ghost btn-sm mt-3 text-brand-700">
+                      <Icon name="plus" size={14} />
+                      要員を追加
+                    </button>
+                  )}
+                </div>
+
+                {/* 印刷用レイアウト（A4縦）。横長の表は用紙幅に収まらないため、要員1名ごとのブロックを縦に並べる */}
+                <div className="hidden print:block">
+                  {calculatedData.memberCalculations.map((m, idx) => (
+                    <div key={m.id} className="border-b border-line py-4 print:break-inside-avoid">
+                      <div className="flex items-baseline justify-between gap-3">
+                        <div className="flex items-baseline gap-3">
+                          <span className="num text-[10px] font-bold text-brand-600">{String(idx + 1).padStart(2, '0')}</span>
+                          <span className="text-sm font-bold">{m.name}</span>
+                          {m.salesPeriod && (
+                            <span className="num text-[10px] text-slate-500">
+                              営業 {m.salesPeriod.label}（{m.salesPeriod.days}日）
+                            </span>
+                          )}
+                        </div>
+                        <Tag tone={m.diagnosis.tone}>{m.diagnosis.label}</Tag>
+                      </div>
+                      <div className="mt-2 grid grid-cols-5 gap-2 rounded-md bg-slate-50 px-3 py-2 text-[10px]">
+                        <div>
+                          <p className="text-slate-500">提案 → 面談 → オファー</p>
+                          <p className="num text-xs font-bold">
+                            {m.proposals} → {m.interviews} → {m.offers}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-slate-500">面談移行率</p>
+                          <p className="num text-xs font-bold">{rate(m.interviews, m.proposals)}</p>
+                        </div>
+                        <div>
+                          {/* オファー獲得者はオファー単価、未獲得者は提案単価を出す（単価欄が¥0のまま並ぶのを避ける） */}
+                          <p className="text-slate-500">{m.offers > 0 ? 'オファー単価' : '提案単価'}</p>
+                          <p className="num text-xs font-bold">
+                            {m.offers > 0 ? yen(m.unitPrice) : m.proposalUnitPrice !== undefined ? yen(m.proposalUnitPrice) : '—'}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-slate-500">支援費</p>
+                          <p className="num text-xs font-bold">{yen(m.supportFee)}</p>
+                        </div>
+                        <div>
+                          <p className="text-slate-500">実質粗利（{returnRateLabel}）</p>
+                          <p className={`num text-xs font-bold ${m.grossProfit < 0 ? 'text-slate-500' : 'text-brand-700'}`}>{yen(m.grossProfit)}</p>
+                        </div>
+                      </div>
+                      {(m.proposalReason || m.closeReason) && (
+                        <p className="mt-2 text-[10px] text-slate-500">
+                          {m.proposalReason && `提案が伸びない要因：${m.proposalReason}　`}
+                          {m.closeReason && `営業終了理由：${m.closeReason}`}
+                        </p>
+                      )}
+                      <div className="mt-2 grid grid-cols-2 gap-5">
+                        <div>
+                          <p className="text-[9px] font-bold text-slate-500">コメント</p>
+                          <p className="mt-0.5 text-[10.5px] leading-relaxed text-ink-soft">{m.diagnosis.comment}</p>
+                        </div>
+                        <div>
+                          <p className="text-[9px] font-bold text-slate-500">今後の対策</p>
+                          <p className="mt-0.5 whitespace-pre-line text-[10.5px] leading-relaxed text-ink-soft">
+                            {m.actionNote?.trim() ? m.actionNote : getMemberActionText(m.diagnosis.label)}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+          </DocSection>
+
+          {/* ---- 05 全体診断（コピー用） ---- */}
+          {hasMembers && (
+            <DocSection
+              no="05"
+              title="全体診断"
+              className="print-section"
+              action={
+                <div className="flex items-center gap-1">
+                  {isEditing && data.diagnosisSummaryText?.trim() && (
+                    <ResetToAuto onClick={() => updateHeaderField({ diagnosisSummaryText: '' })} />
+                  )}
                   <button
                     type="button"
-                    onClick={() => updateHeaderField({ diagnosisSummaryText: '' })}
-                    className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 underline print:hidden"
+                    onClick={() => void handleCopyDiagnosis()}
+                    className={`btn btn-sm ${copied ? 'bg-emerald-50 text-emerald-800' : 'btn-outline'}`}
                   >
-                    自動生成に戻す
+                    <Icon name={copied ? 'check' : 'copy'} size={14} />
+                    {copied ? 'コピーしました' : '文章をコピー'}
                   </button>
-                )}
-              </>
-            ) : (
-              <p className="whitespace-pre-wrap text-xs leading-relaxed text-slate-600 p-4 rounded-xl border border-dashed border-slate-200 max-h-80 overflow-y-auto print:max-h-none print:overflow-visible">
-                {displayedDiagnosisSummaryText}
-              </p>
-            )}
-          </div>
-        </section>
-      )}
+                </div>
+              }
+            >
+              <p className="mb-3 text-xs text-slate-500 print:hidden">メールやチャットに貼り付けて使える、テキストのみの総括です。</p>
+              {isEditing ? (
+                <textarea
+                  aria-label="全体診断"
+                  className="field text-[13px]"
+                  rows={12}
+                  value={data.diagnosisSummaryText?.trim() ? data.diagnosisSummaryText : calculatedData.autoDiagnosisSummaryText}
+                  onChange={(e) => updateHeaderField({ diagnosisSummaryText: e.target.value })}
+                />
+              ) : (
+                <p className="whitespace-pre-wrap rounded-md bg-slate-50 px-6 py-5 text-[13px] leading-7 text-ink-soft print:bg-transparent print:p-0 print:text-[11px] print:leading-6">
+                  {displayedDiagnosisSummaryText}
+                </p>
+              )}
+            </DocSection>
+          )}
 
-      {/* フッター */}
-      <footer className="border-t border-slate-100 pt-6 flex flex-col items-center gap-3 print:hidden">
-        <label className="flex items-center gap-2 text-sm text-slate-500 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={sectionPerPage}
-            onChange={(e) => setSectionPerPage(e.target.checked)}
-            className="w-4 h-4 accent-indigo-600"
-          />
-          セクションごとに改ページする（印刷して配布する場合におすすめ）
-        </label>
-        <button
-          type="button"
-          onClick={handleDownloadPdf}
-          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-indigo-600 text-white text-sm font-bold hover:bg-indigo-500 transition-colors"
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M12 3v12" />
-            <path d="M7 10l5 5 5-5" />
-            <path d="M5 21h14" />
-          </svg>
-          PDFをダウンロード
-        </button>
-      </footer>
+          {/* ---- 書類の末尾 ---- */}
+          <footer className="mt-16 flex items-center justify-between border-t border-line pt-5 text-[11px] text-slate-500 print:mt-10">
+            <span>{data.providerName?.trim() || 'Neighbor Engineers'} ・ SSP（SES）活動レポート</span>
+            <span className="num">発行日 {issuedAt}</span>
+          </footer>
+        </article>
+
+        {/* 印刷設定（印刷しない） */}
+        <div className="mx-auto mt-6 flex max-w-[1080px] flex-wrap items-center justify-between gap-4 print:hidden">
+          <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-600">
+            <input
+              type="checkbox"
+              checked={sectionPerPage}
+              onChange={(e) => setSectionPerPage(e.target.checked)}
+              className="h-4 w-4 accent-[#0088c7]"
+            />
+            PDFでは「要員別の詳細」「全体診断」を新しいページから始める（印刷して配布する場合におすすめ）
+          </label>
+          <button type="button" onClick={handleDownloadPdf} className="btn btn-primary">
+            <Icon name="printer" size={15} />
+            PDFで保存
+          </button>
+        </div>
+      </div>
     </div>
   );
 };
