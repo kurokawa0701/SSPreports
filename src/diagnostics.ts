@@ -436,10 +436,21 @@ export function getMemberActionText(label: string): string {
 }
 
 /** 実際に発生している診断ラベルの分だけ、重複なく対策リストを組み立てる */
-export function buildActionPlan(groups: { label: string }[]): string[] {
+export function buildActionPlan(groups: { label: string; entries?: unknown[] }[]): string[] {
   const seen = new Set<string>();
   const plan: string[] = [];
-  for (const g of groups) {
+  // チーム全体の対策として、該当する要員が多い課題から並べ、成功事例の横展開は最後に置く
+  const ordered = groups
+    .map((g, i) => ({ g, i }))
+    .sort((a, b) => {
+      const aWon = a.g.label === DIAGNOSIS_LABELS.offerWon ? 1 : 0;
+      const bWon = b.g.label === DIAGNOSIS_LABELS.offerWon ? 1 : 0;
+      if (aWon !== bWon) return aWon - bWon;
+      const diff = (b.g.entries?.length ?? 0) - (a.g.entries?.length ?? 0);
+      return diff !== 0 ? diff : a.i - b.i;
+    })
+    .map((x) => x.g);
+  for (const g of ordered) {
     if (seen.has(g.label)) continue;
     seen.add(g.label);
     plan.push(getActionRecommendation(g.label));
@@ -499,4 +510,106 @@ export function buildOverallDiagnosisSummary(totals: OverallTotals, groups: Diag
   const actionText = actionPlan.map((a, i) => `${i + 1}. ${a}`).join('\n');
 
   return [overview, `【診断内訳】\n${breakdown}`, `【今後の改善策】\n${actionText}`].join('\n\n');
+}
+
+/** 「全体の傾向と対策」欄の、傾向1項目分 */
+/** ファネル分析の表示（小数1桁）と揃える */
+const pct1 = (n: number) => `${(n * 100).toFixed(1)}%`;
+
+export interface OverallTrend {
+  tone: DiagnosisToneLike;
+  title: string;
+  detail: string;
+}
+
+/**
+ * 「全体の傾向と対策」欄の左側に出す、チーム全体の傾向。
+ * 要員ごとの分類（要員別詳細データで見せている）を並べるのではなく、
+ * 提案量 → 面談移行 → オファー獲得の順に、チーム全体としてどこが良く、どこで止まっているかを示す。
+ * 最後に、同じ課題を抱える要員が多いものを「主な課題」としてまとめる。
+ */
+export function buildOverallTrends(
+  totals: OverallTotals,
+  groups: DiagnosisGroup[],
+  offerMemberCount: number
+): OverallTrend[] {
+  const { totalProposals, totalInterviews, totalOffers } = totals;
+  const memberCount = groups.reduce((sum, g) => sum + g.entries.length, 0);
+  if (memberCount === 0) return [];
+
+  const trends: OverallTrend[] = [];
+  const average = totalProposals / memberCount;
+  const averageText = Number.isInteger(average) ? `${average}` : average.toFixed(1);
+
+  if (totalProposals === 0) {
+    trends.push({
+      tone: 'warning',
+      title: '提案実績なし',
+      detail: `対象要員${memberCount}名とも、今期は提案に至っていません。まずは提案できる案件の確保が課題です。`,
+    });
+    return trends;
+  }
+
+  const fewOpportunity = groups
+    .filter((g) => g.label === DIAGNOSIS_LABELS.noOpportunity || g.label === DIAGNOSIS_LABELS.limitedOpportunity)
+    .reduce((sum, g) => sum + g.entries.length, 0);
+  trends.push({
+    tone: fewOpportunity * 2 >= memberCount ? 'warning' : 'neutral',
+    title: `提案${totalProposals}件（1名あたり平均${averageText}件）`,
+    detail:
+      fewOpportunity > 0
+        ? `${memberCount}名中${fewOpportunity}名は提案が少なく、条件に合う案件の確保が課題です。`
+        : `${memberCount}名とも、評価できる件数の提案ができています。`,
+  });
+
+  const interviewRate = totalInterviews / totalProposals;
+  trends.push(
+    interviewRate >= INTERVIEW_RATE_LOW_THRESHOLD
+      ? {
+          tone: 'success',
+          title: `面談移行率 ${pct1(interviewRate)}`,
+          detail: `提案${totalProposals}件のうち${totalInterviews}件が面談に進んでおり、書類段階は順調です。`,
+        }
+      : {
+          tone: 'warning',
+          title: `面談移行率 ${pct1(interviewRate)}`,
+          detail:
+            totalInterviews === 0
+              ? `提案${totalProposals}件に対して面談に進めた案件がなく、書類段階で止まっています。`
+              : `提案${totalProposals}件のうち面談に進めたのは${totalInterviews}件で、書類段階での見送りが多い状況です。`,
+        }
+  );
+
+  if (totalInterviews > 0) {
+    const offerRate = totalOffers / totalInterviews;
+    trends.push(
+      totalOffers > 0 && offerRate >= OFFER_RATE_GOOD_THRESHOLD
+        ? {
+            tone: 'success',
+            title: `オファー獲得率 ${pct1(offerRate)}`,
+            detail: `面談${totalInterviews}件から${totalOffers}件のオファーを獲得し、${memberCount}名中${offerMemberCount}名がオファーに至りました。`,
+          }
+        : {
+            tone: 'warning',
+            title: `オファー獲得率 ${pct1(offerRate)}`,
+            detail:
+              totalOffers === 0
+                ? `面談${totalInterviews}件に進んだものの、オファーには至っていません。面談からの転換が課題です。`
+                : `面談${totalInterviews}件に対してオファーは${totalOffers}件（${offerMemberCount}名）にとどまり、面談からの転換が課題です。`,
+          }
+    );
+  }
+
+  // 主な課題：オファー獲得以外で、該当する要員が最も多い分類
+  const issues = groups.filter((g) => g.label !== DIAGNOSIS_LABELS.offerWon);
+  if (issues.length > 0) {
+    const top = [...issues].sort((a, b) => b.entries.length - a.entries.length)[0];
+    trends.push({
+      tone: 'info',
+      title: '最も多い課題',
+      detail: `「${top.label}」に該当する要員が${memberCount}名中${top.entries.length}名（${top.entries.map((e) => e.name).join('、')}）います。`,
+    });
+  }
+
+  return trends;
 }

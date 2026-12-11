@@ -15,6 +15,7 @@ import {
   INTERVIEW_RATE_LOW_THRESHOLD,
   OFFER_RATE_GOOD_THRESHOLD,
   buildActionPlan,
+  buildOverallTrends,
   buildAutoHeadline,
   buildOverallDiagnosisSummary,
   diagnoseMember,
@@ -188,6 +189,11 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
     );
 
     const actionPlan = buildActionPlan(diagnosisGroups);
+    const overallTrends = buildOverallTrends(
+      { totalProposals, totalInterviews, totalOffers },
+      diagnosisGroups,
+      offerMemberCount
+    );
 
     // ファネル分析の面談移行率・オファー獲得率としきい値による良否判定
     const interviewRate = totalProposals > 0 ? totalInterviews / totalProposals : 0;
@@ -219,6 +225,7 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
       memberCalculations,
       diagnosisGroups,
       actionPlan,
+      overallTrends,
       interviewRate,
       offerRate,
       interviewEvaluation,
@@ -769,7 +776,7 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
         </section>
 
         {/* 還元率別の実質粗利と対効果。ここから新しいページを始め、
-            続く「要員別診断と今後の対策」と同じページに収める */}
+            続く「全体の傾向と対策」と同じページに収める */}
         <section className="print-section p-6 print:p-4 bg-slate-50 rounded-2xl border border-slate-100 print:bg-white print:border-slate-300 print:break-inside-avoid">
           <h2 className="text-lg font-bold mb-1">還元率別の実質粗利と対効果</h2>
           <div className="overflow-hidden rounded-xl border border-slate-200">
@@ -798,21 +805,23 @@ const PerformanceReport: React.FC<PerformanceReportProps> = ({
           </div>
         </section>
 
-        {/* 要員別診断と今後の対策。要員数に応じて高さが変わるため、ブロック単位ではなく
+        {/* 全体の傾向と対策。左にチーム全体の傾向、右に今後の対策。要員数に応じて高さが変わるため、ブロック単位ではなく
             カード単位で改ページを避ける（ブロック全体をavoidにすると用紙下部が大きく空く） */}
         <section className="p-6 print:p-4 bg-slate-50 rounded-2xl border border-slate-100 print:bg-white print:border-slate-300">
-          <h2 className="text-lg font-bold mb-4 print:break-after-avoid">要員別診断と今後の対策</h2>
+          <h2 className="text-lg font-bold mb-4 print:break-after-avoid">全体の傾向と対策</h2>
           {hasMembers ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="space-y-3">
-                {calculatedData.diagnosisGroups.map((group) => (
-                  <div key={group.label} className={`p-3 rounded-xl print:break-inside-avoid ${toneCardClasses(group.tone)}`}>
-                    <p className="font-bold text-sm">{group.label}</p>
-                    <p className="text-xs mt-1 opacity-80">{group.entries.map((e) => e.name).join('、')}</p>
+                <p className="text-xs font-bold text-slate-500">全体の傾向</p>
+                {calculatedData.overallTrends.map((trend) => (
+                  <div key={trend.title} className={`p-3 rounded-xl print:break-inside-avoid ${toneCardClasses(trend.tone)}`}>
+                    <p className="font-bold text-sm">{trend.title}</p>
+                    <p className="text-xs mt-1 leading-relaxed opacity-90">{trend.detail}</p>
                   </div>
                 ))}
               </div>
               <div className="space-y-2">
+                <p className="text-xs font-bold text-slate-500">今後の対策</p>
                 {isEditing ? (
                   <div className="space-y-2">
                     {/* 1項目ごとにテキストエリアを分ける。番号は表示側と同じ順序で振られる。 */}
